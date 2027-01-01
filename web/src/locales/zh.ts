@@ -2445,12 +2445,13 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       GoogleModelIDMessage: '请输入模型 ID!',
       addGoogleProjectID: 'Project ID',
       GoogleProjectIDMessage: '请输入 Project ID',
-      addGoogleServiceAccountKey:
-        'Service Account Key(Leave blank if you use Application Default Credentials)',
+      addGoogleServiceAccountKey: 'Service Account Key',
       GoogleServiceAccountKeyMessage:
-        '请输入 Google Cloud Service Account Key in base64 format',
+        '请粘贴服务账号的 JSON 密钥，可以是原始内容或 base64 编码',
       addGoogleRegion: 'Google Cloud 区域',
       GoogleRegionMessage: '请输入 Google Cloud 区域',
+      GoogleRegionTip:
+        'Vertex AI 位置。global（默认）提供大多数 Gemini 模型，但不保证数据驻留。选择多区域（eu、us）或单个区域时，请查看 Google 针对各模型的数据驻留承诺：处理过程不一定会留在所选区域或国家/地区内。可用模型因位置而异。',
       modelProvidersWarn: `请先在<b>模型供应商</b>中添加 Embedding 模型和 LLM，然后在“设置默认模型”中设置它们。`,
       apiVersion: 'API版本',
       apiVersionMessage: '请输入API版本!',

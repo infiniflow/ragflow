@@ -25,7 +25,6 @@ import {
 import { SearchInput } from '@/components/ui/input';
 import { useCommonTranslation, useTranslate } from '@/hooks/common-hooks';
 import { useFetchInstanceModels } from '@/hooks/use-llm-request';
-import { IProviderModelItem } from '@/interfaces/request/llm';
 import {
   ListMinus,
   ListPlus,
@@ -35,13 +34,7 @@ import {
   Search,
   ShieldCheck,
 } from 'lucide-react';
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from 'react';
+import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { modelNameKey } from '@/utils/llm-util';
 import { AddCustomModelDialog } from '../add-custom-model-dialog';
@@ -50,7 +43,6 @@ import { ModelRow } from './components/model-row';
 import { TagFilterButton } from './components/tag-filter-button';
 import {
   DRAFT_INSTANCE_SENTINEL,
-  mergeDraftCatalog,
   useModelEdit,
   useModelMutations,
   useModelVerify,
@@ -60,6 +52,7 @@ import {
   useResolveCreds,
 } from './hooks';
 import { ModelsSectionProps } from './interface';
+import { useDraftModels } from './use-draft-models';
 
 export function ModelsSection(props: ModelsSectionProps) {
   const { t } = useTranslation();
@@ -123,32 +116,15 @@ export function ModelsSection(props: ModelsSectionProps) {
   ]);
 
   // 3a. Draft-only: locally-tracked "added models" list.
-  // The backend has no per-instance models yet, so per-model add /
-  // remove / batch-toggle on a draft mutates this array instead of
-  // firing a mutation. The host save handler then flushes the latest
-  // snapshot through `model_info` on save. Reset when the provider
-  // or instance changes (rare in practice since the host remounts
-  // the section on draft switch, but kept as a safety net).
-  const [draftModels, setDraftModels] = useState<IProviderModelItem[]>([]);
-  // Names of catalog models the user has manually removed for this draft.
-  // Every catalog fetch (mount auto-fetch and "List models" clicks)
-  // auto-adds incoming models EXCEPT the names in this set, so removed
-  // models stay removed while newly listed models are added by default.
-  const removedDraftModelsRef = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    setDraftModels([]);
-    removedDraftModelsRef.current = new Set();
-  }, [providerName, instanceName]);
-
-  const mergeCatalogIntoDraft = useCallback(
-    (items: IProviderModelItem[], connectionChanged: boolean) => {
-      const removed = removedDraftModelsRef.current;
-      setDraftModels((prev) =>
-        mergeDraftCatalog(prev, items, removed, connectionChanged),
-      );
-    },
-    [],
-  );
+  const {
+    draftModels,
+    mergeCatalogIntoDraft,
+    addDraftModel,
+    markCustomDraftModel,
+    removeDraftModel,
+    updateDraftModel,
+    applyDraftModelsList,
+  } = useDraftModels(providerName, instanceName);
 
   // 3. Upstream catalog + auto-fetch on mount.
   const {
@@ -172,46 +148,6 @@ export function ModelsSection(props: ModelsSectionProps) {
     instanceDetailsLoaded,
     onCatalogFetched: isDraftInstance ? mergeCatalogIntoDraft : undefined,
   });
-
-  const addDraftModel = useCallback((model: IProviderModelItem) => {
-    removedDraftModelsRef.current.delete(modelNameKey(model.name));
-    setDraftModels((prev) =>
-      prev.some((m) => modelNameKey(m.name) === modelNameKey(model.name))
-        ? prev
-        : [...prev, model],
-    );
-  }, []);
-  const removeDraftModel = useCallback((name: string) => {
-    removedDraftModelsRef.current.add(modelNameKey(name));
-    setDraftModels((prev) =>
-      prev.filter((m) => modelNameKey(m.name) !== modelNameKey(name)),
-    );
-  }, []);
-  const updateDraftModel = useCallback((item: IProviderModelItem) => {
-    setDraftModels((prev) =>
-      prev.map((m) =>
-        modelNameKey(m.name) === modelNameKey(item.name)
-          ? { ...m, ...item }
-          : m,
-      ),
-    );
-  }, []);
-  // Batch toggle replaces the whole list. Diff the next list against the
-  // current one so batch-removed names stay excluded from future catalog
-  // merges and batch-added names are eligible again.
-  const applyDraftModelsList = useCallback((next: IProviderModelItem[]) => {
-    const removed = removedDraftModelsRef.current;
-    setDraftModels((prev) => {
-      const nextNames = new Set(next.map((m) => modelNameKey(m.name)));
-      prev.forEach((m) => {
-        if (!nextNames.has(modelNameKey(m.name))) {
-          removed.add(modelNameKey(m.name));
-        }
-      });
-      next.forEach((m) => removed.delete(modelNameKey(m.name)));
-      return next;
-    });
-  }, []);
 
   // 4. Derived union list (instance ∪ catalog) + push to host.
   const { instanceItems, models, isModelAdded } = useModelsDerived({
@@ -491,6 +427,7 @@ export function ModelsSection(props: ModelsSectionProps) {
         existingNames={models.map((m) => m.name)}
         providerFeatureKeys={providerFeatureKeys}
         onSubmit={async (item) => {
+          markCustomDraftModel(item.name);
           await handleAddCustom(item);
           setDialogOpen(false);
         }}

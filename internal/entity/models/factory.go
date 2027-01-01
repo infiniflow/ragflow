@@ -46,6 +46,7 @@ var modelDrivers = map[string]driverConstructor{
 	"giteeai":               registerDriver(NewGiteeModel),
 	"siliconflow":           registerDriver(NewSiliconflowModel),
 	"gemini":                registerDriver(NewGoogleModel),
+	"google cloud":          registerDriver(NewVertexAIModel),
 	"tongyi-qianwen":        registerDriver(NewAliyunModel),
 	"volcengine":            registerDriver(NewVolcEngine),
 	"vllm":                  registerDriver(NewVllmModel),

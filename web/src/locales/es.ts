@@ -489,12 +489,13 @@ export default {
       GoogleModelIDMessage: '¡Por favor ingresa el ID de tu modelo',
       addGoogleProjectID: 'ID del Proyecto',
       GoogleProjectIDMessage: '¡Por favor ingresa tu ID de Proyecto',
-      addGoogleServiceAccountKey:
-        'Clave de Cuenta de Servicio (deja en blanco si usas las Credenciales Predeterminadas de la Aplicación)',
+      addGoogleServiceAccountKey: 'Clave de Cuenta de Servicio',
       GoogleServiceAccountKeyMessage:
-        '¡Por favor ingresa la Clave de Cuenta de Servicio de Google Cloud en formato base64',
+        'Pega la clave JSON de la cuenta de servicio, sin codificar o codificada en base64',
       addGoogleRegion: 'Región de Google Cloud',
       GoogleRegionMessage: '¡Por favor ingresa la Región de Google Cloud',
+      GoogleRegionTip:
+        'Ubicación de Vertex AI. global (predeterminada) ofrece la mayoría de los modelos Gemini, pero no garantiza la residencia de los datos. Con una multirregión (eu, us) o una región, consulta los compromisos de residencia de datos de Google para cada modelo: es posible que el procesamiento no permanezca en la región o el país seleccionado. La disponibilidad de los modelos varía según la ubicación.',
       modelProvidersWarn:
         'Por favor agrega tanto el modelo de embeddings como el LLM en <b>Configuración > Proveedores de Modelos</b> primero. Luego, configúralos en "Establecer modelos predeterminados".',
       apiVersion: 'Versión de la API',

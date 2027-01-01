@@ -122,6 +122,8 @@ func TestProviderLoggingRedactsForms(t *testing.T) {
 		want              []string
 	}{
 		"form":                {"application/x-www-form-urlencoded", form, []string{"api_key=%5BREDACTED%5D&lang=zh"}},
+		"signed assertion":    {"application/x-www-form-urlencoded", "assertion=sk-secret&grant_type=jwt-bearer", []string{"assertion=%5BREDACTED%5D&grant_type=jwt-bearer"}},
+		"client credentials":  {"application/x-www-form-urlencoded", "client_assertion=sk-secret&client_id=app&client_secret=sk-secret", []string{"client_assertion=%5BREDACTED%5D&client_id=app&client_secret=%5BREDACTED%5D"}},
 		"form with a charset": {"application/x-www-form-urlencoded; charset=utf-8", form, []string{"lang=zh"}},
 		"broken form":         {"application/x-www-form-urlencoded", "api_key=sk-secret&%zz", []string{redactedLogValue}},
 		"multipart form":      {writer.FormDataContentType(), parts.String(), []string{"\r\n\r\nzh\r\n", "first line\r\nlast line", redactedLogValue}},

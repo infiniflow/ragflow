@@ -2453,11 +2453,13 @@ export default {
       addGoogleProjectID: 'شناسه پروژه',
       GoogleProjectIDMessage: 'شناسه پروژه را وارد کنید.',
       addGoogleServiceAccountKey:
-        'کلید حساب سرویس (در صورت استفاده از Application Default Credentials خالی بگذارید)',
+        'کلید حساب سرویس (فایل کلید JSON، به‌صورت خام یا Base64)',
       GoogleServiceAccountKeyMessage:
-        'کلید حساب سرویس Google Cloud را در قالب Base64 وارد کنید.',
+        'کلید JSON حساب سرویس را به‌صورت خام یا با کدگذاری Base64 جای‌گذاری کنید.',
       addGoogleRegion: 'منطقه Google Cloud',
       GoogleRegionMessage: 'منطقه Google Cloud را وارد کنید.',
+      GoogleRegionTip:
+        'مکان Vertex AI. گزینه global (پیش‌فرض) بیشتر مدل‌های Gemini را ارائه می‌دهد، اما محل نگهداری داده‌ها را تضمین نمی‌کند. در صورت انتخاب یک مکان چندمنطقه‌ای (eu، us) یا یک منطقه، تعهدات Google درباره محل نگهداری داده‌ها را برای هر مدل بررسی کنید: ممکن است پردازش در منطقه یا کشور انتخاب‌شده باقی نماند. در دسترس بودن مدل‌ها بسته به مکان متفاوت است.',
       modelProvidersWarn:
         'ابتدا مدل بردارسازی و مدل زبانی را در <b>تنظیمات > ارائه‌دهندگان مدل</b> اضافه کنید. سپس آن‌ها را در بخش تنظیم مدل‌های پیش‌فرض تعیین کنید.',
       apiVersion: 'نسخه API',

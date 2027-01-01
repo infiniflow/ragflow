@@ -2869,11 +2869,13 @@ export default {
       addGoogleProjectID: 'Project ID',
       GoogleProjectIDMessage: 'Εισαγάγετε το Project ID σας',
       addGoogleServiceAccountKey:
-        'Service Account Key(Αφήστε κενό εάν χρησιμοποιείτε Application Default Credentials)',
+        'Service Account Key (αρχείο κλειδιού JSON, ως έχει ή σε base64)',
       GoogleServiceAccountKeyMessage:
-        'Εισαγάγετε το Google Cloud Service Account Key σε μορφή base64',
+        'Επικολλήστε το κλειδί JSON του service account, ως έχει ή κωδικοποιημένο σε base64',
       addGoogleRegion: 'Google Cloud Region',
       GoogleRegionMessage: 'Εισαγάγετε το Google Cloud Region',
+      GoogleRegionTip:
+        'Τοποθεσία Vertex AI. Η επιλογή global (προεπιλογή) εξυπηρετεί τα περισσότερα μοντέλα Gemini, αλλά δεν παρέχει καμία εγγύηση για τον τόπο των δεδομένων. Για multi-region (eu, us) ή μία περιοχή, ελέγξτε τις δεσμεύσεις που δίνει η Google για κάθε μοντέλο: η επεξεργασία ενδέχεται να μην παραμένει στην επιλεγμένη περιοχή ή χώρα. Η διαθεσιμότητα των μοντέλων διαφέρει ανά τοποθεσία.',
       modelProvidersWarn: `Προσθέστε πρώτα τόσο το μοντέλο ενσωμάτωσης όσο και το LLM στις <b>Ρυθμίσεις > Παρόχους μοντέλων</b>. Στη συνέχεια, ορίστε τα στο 'Ορισμός προεπιλεγμένων μοντέλων'.`,
       apiVersion: 'API-Version',
       apiVersionMessage: 'Εισαγάγετε έκδοση API',

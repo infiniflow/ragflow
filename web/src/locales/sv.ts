@@ -2617,11 +2617,13 @@ export default {
       addGoogleProjectID: 'Projekt-ID',
       GoogleProjectIDMessage: 'Ange ditt projekt-ID',
       addGoogleServiceAccountKey:
-        'Tjänstekontonyckel (lämna tomt om du använder Application Default Credentials)',
+        'Tjänstekontonyckel (JSON-nyckelfil, i klartext eller Base64)',
       GoogleServiceAccountKeyMessage:
-        'Ange tjänstekontonyckel för Google Cloud i Base64-format',
+        'Klistra in tjänstekontots JSON-nyckel, i klartext eller Base64-kodad',
       addGoogleRegion: 'Google Cloud-region',
       GoogleRegionMessage: 'Ange Google Cloud-region',
+      GoogleRegionTip:
+        'Plats för Vertex AI. global (standard) erbjuder de flesta Gemini-modeller men ger ingen garanti för var data finns. Om du väljer en multiregion (eu, us) eller en region bör du kontrollera vilka åtaganden om dataplacering Google gör för varje modell: bearbetningen stannar kanske inte i den valda regionen eller det valda landet. Vilka modeller som är tillgängliga varierar mellan platser.',
       modelProvidersWarn:
         'Lägg först till både en inbäddningsmodell och en LLM under <b>Inställningar > Modelleverantörer</b>. Ange dem sedan under "Ange standardmodeller".',
       apiVersion: 'API-version',

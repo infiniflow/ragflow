@@ -86,6 +86,12 @@ const setNestedValue = (obj: any, path: string, value: any) => {
   current[lastKey] = value;
 };
 
+/** A field without suggestions, or a read-only one, is a plain input. */
+const offersOptions = (
+  options: SelectOption[],
+  { disabled }: ControllerRenderProps,
+) => options.length > 0 && !disabled;
+
 /**
  * Builds the form field config, default values, and doc-link text for the
  * Provider modal. Handles:
@@ -259,7 +265,7 @@ export const useProviderFields = ({
             type: FormFieldType.Custom,
             options: inputSelectOptions as any,
             render: (fieldProps: ControllerRenderProps) => {
-              return inputSelectOptions.length > 0 ? (
+              return offersOptions(inputSelectOptions, fieldProps) ? (
                 <InputSelect
                   {...fieldProps}
                   value={(fieldProps.value ?? '') as string}

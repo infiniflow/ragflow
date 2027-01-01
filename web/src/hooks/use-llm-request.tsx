@@ -15,7 +15,7 @@
  */
 
 import message from '@/components/ui/message';
-import { ModelTypeToField } from '@/constants/llm';
+import { LLMFactory, ModelTypeToField } from '@/constants/llm';
 import { useAdditionalModelValidIds } from '@/ee/hooks/use-additional-model-valid-ids';
 import {
   IAddedModel,
@@ -481,60 +481,89 @@ export const useVerifyProviderConnection = () => {
   return { data, loading, verifyProviderConnection: mutateAsync };
 };
 
+/**
+ * Unsaved Google Cloud credentials hold a service account key: they are sent
+ * in a POST body so the key never appears in a URL.
+ */
+const hasUnsavedGoogleCloudKey = ({
+  provider_name,
+  api_key,
+  use_saved_credentials,
+}: IListProviderModelsRequestBody) =>
+  !use_saved_credentials &&
+  provider_name === LLMFactory.GoogleCloud &&
+  api_key !== null &&
+  typeof api_key === 'object';
+
+const listProviderModelsEndpoint = ({
+  base_url,
+  region,
+}: IListProviderModelsRequestBody) => {
+  const endpoint: Record<string, string> = {};
+  if (base_url !== undefined) endpoint.base_url = base_url;
+  if (region !== undefined) endpoint.region = region;
+  return endpoint;
+};
+
+/** Query parameters of GET /api/v1/providers/<provider_name>/models. */
+const listProviderModelsQuery = (params: IListProviderModelsRequestBody) => {
+  const {
+    api_key,
+    use_saved_credentials,
+    api_key_config,
+    provider_id,
+    instance_id,
+    instance_name,
+  } = params;
+  const query = listProviderModelsEndpoint(params);
+  if (use_saved_credentials) {
+    query.use_saved_credentials = 'true';
+    if (provider_id) query.provider_id = provider_id;
+    if (instance_id) query.instance_id = instance_id;
+    if (api_key_config !== undefined) {
+      query.api_key_config = JSON.stringify(api_key_config);
+    }
+  } else if (api_key !== undefined) {
+    // The API expects a string; object values are sent JSON-stringified.
+    query.api_key =
+      typeof api_key === 'string' ? api_key : JSON.stringify(api_key);
+  }
+  // Identifies the saved instance used for credentials and fallback
+  // configuration when the form does not supply a value.
+  if (instance_name) {
+    query.instance_name = instance_name;
+  }
+  return query;
+};
+
 export const useListProviderModels = () => {
   const { isPending: loading, mutateAsync } = useMutation({
     mutationKey: [LLMApiAction.ListProviderModels],
     mutationFn: async (params: IListProviderModelsRequestBody) => {
-      const {
-        provider_name,
-        api_key,
-        base_url,
-        region,
-        use_saved_credentials,
-        api_key_config,
-        provider_id,
-        instance_name,
-        instance_id,
-        skipGlobalErrorNotification,
-      } = params;
-      // GET /api/v1/providers/<provider_name>/models
-      // The API accepts api_key and base_url as optional query parameters.
-      // api_key is expected as a string; values in {} object form must be
-      // JSON-stringified before being sent.
-      const queryParams: Record<string, string> = {};
-      if (!use_saved_credentials && api_key !== undefined) {
-        queryParams.api_key =
-          typeof api_key === 'string' ? api_key : JSON.stringify(api_key);
-      }
-      if (base_url !== undefined) {
-        queryParams.base_url = base_url;
-      }
-      if (region !== undefined) {
-        queryParams.region = region;
-      }
-      if (use_saved_credentials) {
-        queryParams.use_saved_credentials = 'true';
-        if (provider_id) queryParams.provider_id = provider_id;
-        if (instance_id) queryParams.instance_id = instance_id;
-        if (api_key_config !== undefined) {
-          queryParams.api_key_config = JSON.stringify(api_key_config);
-        }
-      }
-      // Identifies the saved instance used for credentials and fallback
-      // configuration when the form does not supply a value.
-      if (instance_name) {
-        queryParams.instance_name = instance_name;
-      }
-      const { data } = await llmService.listProviderModels(
-        {
-          provider_name,
-          params: queryParams,
-          ...(skipGlobalErrorNotification
-            ? { skipGlobalErrorNotification }
-            : {}),
-        },
-        true,
-      );
+      const { provider_name, skipGlobalErrorNotification } = params;
+      const options = skipGlobalErrorNotification
+        ? { skipGlobalErrorNotification }
+        : {};
+      const { data } = hasUnsavedGoogleCloudKey(params)
+        ? await llmService.listProviderModelsWithCredentials(
+            {
+              provider_name,
+              data: {
+                api_key: params.api_key,
+                ...listProviderModelsEndpoint(params),
+              },
+              ...options,
+            },
+            true,
+          )
+        : await llmService.listProviderModels(
+            {
+              provider_name,
+              params: listProviderModelsQuery(params),
+              ...options,
+            },
+            true,
+          );
       return data;
     },
   });

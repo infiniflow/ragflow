@@ -811,12 +811,13 @@ export default {
       GoogleModelIDMessage: 'Silakan masukkan ID model Anda!',
       addGoogleProjectID: 'Project ID',
       GoogleProjectIDMessage: 'Silakan masukkan Project ID Anda',
-      addGoogleServiceAccountKey:
-        'Kunci Akun Layanan (Biarkan kosong jika Anda menggunakan Kredensial Default Aplikasi)',
+      addGoogleServiceAccountKey: 'Kunci Akun Layanan',
       GoogleServiceAccountKeyMessage:
-        'Silakan masukkan Kunci Akun Layanan Google Cloud dalam format base64',
+        'Silakan tempel kunci JSON akun layanan, dalam bentuk mentah atau berenkode base64',
       addGoogleRegion: 'Wilayah Google Cloud',
       GoogleRegionMessage: 'Silakan masukkan Wilayah Google Cloud',
+      GoogleRegionTip:
+        'Lokasi Vertex AI. global (default) menyediakan sebagian besar model Gemini, tetapi tidak menjamin residensi data. Untuk multi-region (eu, us) atau satu region, periksa komitmen residensi data dari Google untuk setiap model: pemrosesan mungkin tidak tetap berada di region atau negara yang dipilih. Ketersediaan model bervariasi menurut lokasi.',
       modelProvidersWarn:
         'Silakan tambahkan model embedding dan LLM di <b>Pengaturan > Penyedia Model</b> terlebih dahulu. Kemudian, atur keduanya di "Atur model default".',
       apiVersion: 'Versi API',

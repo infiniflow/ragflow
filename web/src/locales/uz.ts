@@ -2196,12 +2196,13 @@ export default {
       GoogleModelIDMessage: 'Iltimos, model ID’ni kiriting!',
       addGoogleProjectID: 'Loyiha ID’si',
       GoogleProjectIDMessage: 'Iltimos, Loyiha ID’ni kiriting',
-      addGoogleServiceAccountKey:
-        'Service Account kaliti(Application Default Credentials ishlatsangiz bo‘sh qoldiring)',
+      addGoogleServiceAccountKey: 'Service Account kaliti',
       GoogleServiceAccountKeyMessage:
-        'Iltimos, Google Cloud Service Account kalitini base64 formatida kiriting',
+        'Iltimos, xizmat hisobining JSON kalitini asl holida yoki base64 bilan kodlangan holda joylashtiring',
       addGoogleRegion: 'Google Cloud regioni',
       GoogleRegionMessage: 'Iltimos, Google Cloud regionini kiriting',
+      GoogleRegionTip:
+        'Vertex AI joylashuvi. global (standart) aksariyat Gemini modellarini taqdim etadi, lekin ma’lumotlar qayerda saqlanishini kafolatlamaydi. Ko‘p regionli joylashuv (eu, us) yoki bitta region tanlansa, Google’ning har bir model uchun ma’lumotlar joylashuvi bo‘yicha majburiyatlarini tekshiring: qayta ishlash tanlangan region yoki mamlakatda qolmasligi mumkin. Modellarning mavjudligi joylashuvga qarab farq qiladi.',
       modelProvidersWarn:
         'Iltimos, avval <b>Sozlamalar > Model provayderlari</b> bo‘limiga embedding modeli va LLM’ni qo‘shing. So‘ngra ularni ‘Standart modellarni belgilash’da belgilang.',
       apiVersion: 'API-Versiya',

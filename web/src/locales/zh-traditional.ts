@@ -2294,12 +2294,13 @@ export default {
       GoogleModelIDMessage: '請輸入 model ID!',
       addGoogleProjectID: 'Project ID',
       GoogleProjectIDMessage: '請輸入 Project ID',
-      addGoogleServiceAccountKey:
-        'Service Account Key(Leave blank if you use Application Default Credentials)',
+      addGoogleServiceAccountKey: 'Service Account Key',
       GoogleServiceAccountKeyMessage:
-        '請輸入 Google Cloud Service Account Key in base64 format',
+        '請貼上服務帳戶的 JSON 金鑰，可為原始內容或 base64 編碼',
       addGoogleRegion: 'Google Cloud 區域',
       GoogleRegionMessage: '請輸入 Google Cloud 區域',
+      GoogleRegionTip:
+        'Vertex AI 位置。global（預設）提供大多數 Gemini 模型，但不保證資料落地。選擇多區域（eu、us）或單一區域時，請查看 Google 對各模型的資料落地承諾：處理過程不一定會留在所選的區域或國家/地區內。可用的模型因位置而異。',
       modelProvidersWarn: `請先在<b>設定>模型提供者</b>中新增嵌入模型和LLM。然後，在「設定預設模型」中設定它們。`,
       add: '添加',
       updateDate: '更新日期',

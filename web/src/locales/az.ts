@@ -2302,12 +2302,13 @@ Nümunə: Virtual host üslubu`,
       GoogleModelIDMessage: 'Model ID-nizi daxil edin!',
       addGoogleProjectID: 'Layihə ID-si',
       GoogleProjectIDMessage: 'Layihə ID-nizi daxil edin',
-      addGoogleServiceAccountKey:
-        'Xidmət hesabı açarı (Application Default Credentials-dən istifadə edirsinizsə, boş saxlayın)',
+      addGoogleServiceAccountKey: 'Xidmət hesabı açarı',
       GoogleServiceAccountKeyMessage:
-        'Google Cloud xidmət hesabı açarını base64 formatında daxil edin',
+        'Xidmət hesabının JSON açarını olduğu kimi və ya base64 ilə kodlaşdırılmış şəkildə yapışdırın',
       addGoogleRegion: 'Google Cloud regionu',
       GoogleRegionMessage: 'Google Cloud regionunu daxil edin',
+      GoogleRegionTip:
+        'Vertex AI məkanı. global (standart) əksər Gemini modellərini təqdim edir, lakin məlumatların harada saxlanıldığına zəmanət vermir. Çoxregionlu məkan (eu, us) və ya region seçdikdə Google-un hər model üçün məlumatların yerləşməsi ilə bağlı öhdəliklərini yoxlayın: emal seçilmiş regionda və ya ölkədə qalmaya bilər. Modellərin əlçatanlığı məkandan asılı olaraq dəyişir.',
       modelProvidersWarn:
         "Əvvəlcə <b>Parametrlər > Model provayderləri</b> bölməsində həm vektorlaşdırma modelini, həm də LLM-i əlavə edin. Sonra onları 'Standart modelləri təyin et' bölməsində təyin edin.",
       apiVersion: 'API versiyası',

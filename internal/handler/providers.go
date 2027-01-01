@@ -163,13 +163,21 @@ func (h *ProviderHandler) DeleteProvider(c *gin.Context) {
 	common.RespondSuccess(c, nil, "success")
 }
 
-func (h *ProviderHandler) ShowProvider(c *gin.Context) {
+// modelProviderParam returns the provider named in the route. It responds and
+// returns false when the name is missing or the caller may not use model
+// providers.
+func (h *ProviderHandler) modelProviderParam(c *gin.Context) (string, bool) {
 	providerName := c.Param("provider_id_or_name")
 	if providerName == "" {
 		common.Respond(c, http.StatusBadRequest, 400, nil, "Provider name is required")
-		return
+		return "", false
 	}
-	if !h.requireModelProviderFeature(c) {
+	return providerName, h.requireModelProviderFeature(c)
+}
+
+func (h *ProviderHandler) ShowProvider(c *gin.Context) {
+	providerName, ok := h.modelProviderParam(c)
+	if !ok {
 		return
 	}
 
@@ -182,12 +190,8 @@ func (h *ProviderHandler) ShowProvider(c *gin.Context) {
 }
 
 func (h *ProviderHandler) ListModels(c *gin.Context) {
-	providerName := c.Param("provider_id_or_name")
-	if providerName == "" {
-		common.Respond(c, http.StatusBadRequest, 400, nil, "Provider name is required")
-		return
-	}
-	if !h.requireModelProviderFeature(c) {
+	providerName, ok := h.modelProviderParam(c)
+	if !ok {
 		return
 	}
 
@@ -243,17 +247,56 @@ func (h *ProviderHandler) ListModels(c *gin.Context) {
 		}
 	}
 
-	result, err := FetchProviderModels(c.Request.Context(), providerName, apiKey, baseURL, region)
-	if err != nil {
-		var codedErr *common.CodedError
-		if errors.As(err, &codedErr) {
-			common.RespondError(c, codedErr.Code, codedErr.Message)
-		} else {
-			common.RespondError(c, common.CodeServerError, err.Error())
-		}
+	respondProviderModels(c, providerName, apiKey, baseURL, region)
+}
+
+// listModelsWithCredentialsRequest carries credentials that have not been
+// saved yet. They travel in the request body, never in the URL, so a service
+// account key or API key does not reach access logs or browser history.
+type listModelsWithCredentialsRequest struct {
+	APIKey  json.RawMessage `json:"api_key"`
+	BaseURL string          `json:"base_url"`
+	Region  string          `json:"region"`
+}
+
+// ListModelsWithCredentials lists a provider's models with credentials given
+// in the request body (an unsaved instance form). A JSON object api_key, such
+// as Google Cloud's project, location and service account key, is passed to
+// the driver as its JSON text.
+func (h *ProviderHandler) ListModelsWithCredentials(c *gin.Context) {
+	providerName, ok := h.modelProviderParam(c)
+	if !ok {
 		return
 	}
-	common.RespondSuccessList(c, result, "success")
+	var req listModelsWithCredentialsRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.Respond(c, http.StatusBadRequest, 400, nil, "invalid request body")
+		return
+	}
+	apiKey := ""
+	if raw := strings.TrimSpace(string(req.APIKey)); raw != "" && raw != "null" {
+		var text string
+		if err := json.Unmarshal(req.APIKey, &text); err == nil {
+			apiKey = text
+		} else {
+			apiKey = raw
+		}
+	}
+	respondProviderModels(c, providerName, apiKey, req.BaseURL, req.Region)
+}
+
+// respondProviderModels lists a provider's models with the given credentials.
+func respondProviderModels(c *gin.Context, providerName, apiKey, baseURL, region string) {
+	result, err := FetchProviderModels(c.Request.Context(), providerName, apiKey, baseURL, region)
+	var codedErr *common.CodedError
+	switch {
+	case errors.As(err, &codedErr):
+		common.RespondError(c, codedErr.Code, codedErr.Message)
+	case err != nil:
+		common.RespondError(c, common.CodeServerError, err.Error())
+	default:
+		common.RespondSuccessList(c, result, "success")
+	}
 }
 
 func (h *ProviderHandler) fetchSavedProviderModels(ctx context.Context, providerName, instanceName string, options service.SavedProviderModelOptions) ([]map[string]interface{}, error) {
@@ -263,6 +306,41 @@ func (h *ProviderHandler) fetchSavedProviderModels(ctx context.Context, provider
 	}
 
 	return FetchProviderModels(ctx, config.ProviderName, config.APIKey, config.BaseURL, config.Region)
+}
+
+// remoteModelEntry converts a listed model to an entry of the list response.
+func remoteModelEntry(m models.ListModelResponse) map[string]interface{} {
+	entry := map[string]interface{}{
+		"name":        m.Name,
+		"model_types": m.ModelTypes,
+		// Internal merge hint, removed by mergeProviderModels.
+		"model_types_inferred": m.ModelTypesInferred,
+		"context_length":       nil,
+		"max_output":           nil,
+		"max_tokens":           0,
+	}
+	// Unknown limits stay an untyped nil, so that mergeProviderModels fills
+	// them from the catalog.
+	if m.ContextLength != nil {
+		entry["context_length"] = m.ContextLength
+		entry["max_tokens"] = *m.ContextLength
+	}
+	if m.MaxOutput != nil {
+		entry["max_output"] = m.MaxOutput
+	}
+	if len(m.Features) > 0 {
+		entry["features"] = m.Features
+	}
+	if m.FeaturesDeclared {
+		entry["features_declared"] = true
+	}
+	if m.MaxDimension != nil {
+		entry["max_dimension"] = m.MaxDimension
+	}
+	if m.MaxBatchSize != nil {
+		entry["max_batch_size"] = m.MaxBatchSize
+	}
+	return entry
 }
 
 // FetchProviderModels returns the bundled model catalog, optionally enriched
@@ -277,35 +355,66 @@ func FetchProviderModels(ctx context.Context, providerName, apiKey, baseURL, reg
 	var remoteModels []map[string]interface{}
 	var fetchErr error
 	bedrock := strings.EqualFold(providerName, "Bedrock")
+	authoritative := authoritativeListing(providerName, apiKey)
 	// Bedrock SigV4 uses only the bundled catalog.
 	canFetch := apiKey != "" || baseURL != ""
 	if bedrock {
-		canFetch = usesBedrockAPIKey(apiKey)
+		canFetch = authoritative
 	}
 	if canFetch {
 		remoteModels, fetchErr = listRemoteProviderModels(ctx, providerName, apiKey, baseURL, region)
 	}
 	if fetchErr != nil {
-		if bedrock {
-			return nil, common.NewCodedError(common.CodeServerError, fetchErr.Error())
-		}
-		if len(staticModels) == 0 || strings.EqualFold(providerName, "MinerU") {
-			return nil, common.NewCodedError(common.CodeDataError, fetchErr.Error())
+		if err := remoteListingError(providerName, authoritative, len(staticModels) > 0, fetchErr); err != nil {
+			return nil, err
 		}
 		// Keep the existing array response shape for saved and draft listings.
 		for _, item := range staticModels {
 			item["catalog_fallback"] = true
 		}
 	}
-	if bedrock && remoteModels != nil {
+	if authoritative && remoteModels != nil {
 		if len(remoteModels) == 0 {
-			return nil, common.NewCodedError(common.CodeDataError, "No Bedrock models were discovered")
+			return nil, common.NewCodedError(common.CodeDataError, noListedModelsMessage(bedrock))
 		}
 		staticModels = filterDiscoveredModels(staticModels, remoteModels)
 	}
 	result := mergeProviderModels(staticModels, remoteModels)
 	fillProviderModelMapTypes(result)
 	return result, nil
+}
+
+// authoritativeListing reports whether the live listing replaces the bundled
+// catalog: a Bedrock API key and Google Cloud list only the models the
+// credentials or the location can use, and the catalog only supplies their
+// types and limits.
+func authoritativeListing(providerName, apiKey string) bool {
+	switch {
+	case strings.EqualFold(providerName, "Bedrock"):
+		return usesBedrockAPIKey(apiKey)
+	case strings.EqualFold(providerName, "Google Cloud"):
+		return apiKey != ""
+	}
+	return false
+}
+
+// remoteListingError returns the error a failed live listing reports, or nil
+// when the bundled catalog answers instead.
+func remoteListingError(providerName string, authoritative, hasCatalog bool, err error) error {
+	switch {
+	case strings.EqualFold(providerName, "Bedrock"):
+		return common.NewCodedError(common.CodeServerError, err.Error())
+	case authoritative || !hasCatalog || strings.EqualFold(providerName, "MinerU"):
+		return common.NewCodedError(common.CodeDataError, err.Error())
+	}
+	return nil
+}
+
+func noListedModelsMessage(bedrock bool) string {
+	if bedrock {
+		return "No Bedrock models were discovered"
+	}
+	return "No Gemini or embedding model is available in this Google Cloud location"
 }
 
 func usesBedrockAPIKey(apiKey string) bool {
@@ -334,26 +443,7 @@ func listRemoteProviderModels(ctx context.Context, name, key, baseURL, region st
 	}
 	result := make([]map[string]interface{}, 0, len(live))
 	for _, m := range live {
-		legacyMaxTokens := 0
-		if m.ContextLength != nil {
-			legacyMaxTokens = *m.ContextLength
-		}
-		remoteModel := map[string]interface{}{
-			"name":        m.Name,
-			"model_types": m.ModelTypes,
-			// Internal merge hint, removed by mergeProviderModels.
-			"model_types_inferred": m.ModelTypesInferred,
-			"context_length":       m.ContextLength,
-			"max_output":           m.MaxOutput,
-			"max_tokens":           legacyMaxTokens,
-		}
-		if len(m.Features) > 0 {
-			remoteModel["features"] = m.Features
-		}
-		if m.FeaturesDeclared {
-			remoteModel["features_declared"] = true
-		}
-		result = append(result, remoteModel)
+		result = append(result, remoteModelEntry(m))
 	}
 	return result, nil
 }
@@ -386,12 +476,13 @@ func filterDiscoveredModels(staticModels, remoteModels []map[string]interface{})
 //
 // Remote entries override the catalog entry, with three exceptions: a remote
 // entry that carries no model types, or types the driver only guessed from the
-// model name (`model_types_inferred`), inherits the catalog's types; a remote
-// entry that omits `features`, `tools`, or `thinking` inherits the catalog's
-// declared capability flags so tool-capable or thinking-capable models retain
-// their metadata when the upstream listing is silent; and the legacy
-// `max_tokens` alias remains the input/context window. `max_output` is kept as
-// a separate provider generation ceiling.
+// model name (`model_types_inferred`), inherits the catalog's types; every
+// other field the remote entry does not know (limits, features, tools,
+// thinking) inherits the catalog's value, so tool-capable or thinking-capable
+// models retain their metadata when the upstream listing is silent, unless the
+// listing declared its features; and the legacy `max_tokens` alias remains the
+// input/context window. `max_output` is kept as a separate provider generation
+// ceiling.
 func mergeProviderModels(staticModels, remoteModels []map[string]interface{}) []map[string]interface{} {
 	merged := make(map[string]map[string]interface{}, len(staticModels)+len(remoteModels))
 	for _, m := range staticModels {
@@ -456,13 +547,13 @@ func inheritCatalogCapabilities(remote, catalog map[string]interface{}) {
 	if catalog["max_tokens"] != nil {
 		remote["max_tokens"] = catalog["max_tokens"]
 	}
-	fields := []string{"thinking"}
-	if !declared {
-		fields = append(fields, "features", "tools")
-	}
-	for _, field := range fields {
-		if _, present := remote[field]; !present && catalog[field] != nil {
-			remote[field] = catalog[field]
+	for field, value := range catalog {
+		// Declared features are the listing's answer, even an empty one.
+		if declared && (field == "features" || field == "tools") {
+			continue
+		}
+		if remote[field] == nil {
+			remote[field] = value
 		}
 	}
 }

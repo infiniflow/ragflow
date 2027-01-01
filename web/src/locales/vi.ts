@@ -731,12 +731,13 @@ export default {
       GoogleModelIDMessage: 'Vui lòng nhập ID mô hình của bạn!',
       addGoogleProjectID: 'ID Dự án',
       GoogleProjectIDMessage: 'Vui lòng nhập ID Dự án của bạn',
-      addGoogleServiceAccountKey:
-        'Khóa Tài khoản Dịch vụ (Để trống nếu bạn sử dụng Ứng dụng mặc định Tín hiệu)',
+      addGoogleServiceAccountKey: 'Khóa Tài khoản Dịch vụ',
       GoogleServiceAccountKeyMessage:
-        'Vui lòng nhập Khóa Tài khoản Dịch vụ Google Cloud ở định dạng base64',
+        'Vui lòng dán khóa JSON của tài khoản dịch vụ, ở dạng gốc hoặc được mã hóa base64',
       addGoogleRegion: 'Vùng Google Cloud',
       GoogleRegionMessage: 'Vui lòng nhập Vùng Google Cloud',
+      GoogleRegionTip:
+        'Vị trí Vertex AI. global (mặc định) cung cấp hầu hết các mô hình Gemini nhưng không đảm bảo nơi lưu trữ dữ liệu. Khi chọn đa vùng (eu, us) hoặc một vùng, hãy kiểm tra cam kết của Google về nơi lưu trữ dữ liệu cho từng mô hình: việc xử lý có thể không nằm hoàn toàn trong vùng hoặc quốc gia đã chọn. Các mô hình có sẵn khác nhau tùy theo vị trí.',
       modelProvidersWarn: `Vui lòng thêm cả mô hình nhúng và LLM trong <b>Cài đặt > Nhà cung cấp mô hình</b> trước tiên. Sau đó, đặt chúng trong 'Đặt mô hình mặc định'.`,
       apiVersion: 'Phiên bản API',
       apiVersionMessage: 'Vui lòng nhập phiên bản API',

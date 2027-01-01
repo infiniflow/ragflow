@@ -1556,14 +1556,15 @@ export default {
       addGoogleProjectID: 'プロジェクトID',
       GoogleProjectIDMessage: 'プロジェクトIDを入力してください',
 
-      addGoogleServiceAccountKey:
-        'サービスアカウントキー（アプリケーションデフォルト認証情報を使用する場合は空白のままにしてください）',
+      addGoogleServiceAccountKey: 'サービスアカウントキー',
 
       GoogleServiceAccountKeyMessage:
-        'Google Cloudサービスアカウントキーをbase64形式で入力してください',
+        'サービスアカウントの JSON キーを、そのまま、または base64 エンコードして貼り付けてください',
 
       addGoogleRegion: 'Google Cloudリージョン',
       GoogleRegionMessage: 'Google Cloudリージョンを入力してください',
+      GoogleRegionTip:
+        'Vertex AI のロケーション。global（デフォルト）ではほとんどの Gemini モデルを利用できますが、データ所在地は保証されません。マルチリージョン（eu、us）またはリージョンを選択する場合は、Google がモデルごとに示しているデータ所在地に関する確約を確認してください。処理が選択したリージョンや国の中で行われるとは限りません。利用できるモデルはロケーションによって異なります。',
       modelProvidersWarn: `まず<b>設定 > モデルプロバイダー</b>で埋め込みモデルとLLMの両方を追加してください。その後、「デフォルトモデルを設定する」で設定します。`,
       apiVersion: 'APIバージョン',
       apiVersionMessage: 'APIバージョンを入力してください',

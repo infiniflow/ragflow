@@ -261,9 +261,16 @@ const InputSelect = React.forwardRef<HTMLInputElement, InputSelectProps>(
           onChange?.(optionValue);
         }
       }
+    };
 
+    const clearAndClose = () => {
       setInputValue('');
-      setOpen(false); // Close the popover after adding a tag
+      setOpen(false);
+    };
+
+    const addTagAndClose = (optionValue: any) => {
+      handleAddTag(optionValue);
+      clearAndClose();
     };
 
     const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -276,8 +283,9 @@ const InputSelect = React.forwardRef<HTMLInputElement, InputSelectProps>(
      * Commits the current inputValue to the selected values, matching by label first,
      * then falling back to the typed value. No-op when inputValue is empty/whitespace.
      * Used by Enter key handler and blur handler.
+     * @param commit - Adds the value
      */
-    const commitInputValue = () => {
+    const commitInputValue = (commit: (value: any) => void) => {
       if (inputValue.trim() === '') return;
 
       // Match by label text first
@@ -286,7 +294,7 @@ const InputSelect = React.forwardRef<HTMLInputElement, InputSelectProps>(
           getNodeText(opt.label).toLowerCase() === inputValue.toLowerCase(),
       );
       if (matchedOption) {
-        handleAddTag(matchedOption.value);
+        commit(matchedOption.value);
         return;
       }
 
@@ -313,7 +321,7 @@ const InputSelect = React.forwardRef<HTMLInputElement, InputSelectProps>(
             : String(v) === valueToAdd,
       );
       if (!isAlreadySelected) {
-        handleAddTag(valueToAdd);
+        commit(valueToAdd);
       }
     };
     const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -348,7 +356,7 @@ const InputSelect = React.forwardRef<HTMLInputElement, InputSelectProps>(
         onChange?.(result);
       } else if (e.key === 'Enter' && inputValue.trim() !== '') {
         e.preventDefault();
-        commitInputValue();
+        commitInputValue(addTagAndClose);
       } else if (e.key === 'Escape') {
         inputRef.current?.blur();
         setOpen(false);
@@ -370,10 +378,16 @@ const InputSelect = React.forwardRef<HTMLInputElement, InputSelectProps>(
     };
 
     const handleInputBlur = () => {
-      // Delay closing to allow click on options to register
+      // The click that moves the focus must see the typed value, so commit it
+      // now. Clearing the input lists all options again, which could cover the
+      // clicked button, so that waits until the click is over.
+      let close = () => setOpen(false);
+      commitInputValue((value) => {
+        handleAddTag(value);
+        close = clearAndClose;
+      });
       setTimeout(() => {
-        commitInputValue();
-        setOpen(false);
+        close();
         setIsFocused(false);
       }, 150);
     };
@@ -536,7 +550,11 @@ const InputSelect = React.forwardRef<HTMLInputElement, InputSelectProps>(
                   : ''
               }
               className="flex-grow min-w-[50px] border-none px-1 py-0 bg-transparent focus-visible:ring-0 focus-visible:ring-offset-0 h-auto "
-              onClick={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                // The input keeps the focus after an option is picked.
+                setOpen(true);
+              }}
               onFocus={handleInputFocus}
               onBlur={handleInputBlur}
               autoComplete={autoComplete}
@@ -562,7 +580,12 @@ const InputSelect = React.forwardRef<HTMLInputElement, InputSelectProps>(
           collisionPadding={4}
           onOpenAutoFocus={(e) => e.preventDefault()} // Prevent auto focus on content
         >
-          <div className="max-h-60 overflow-auto">
+          {/* Keep the input focused, so its blur handler does not replace the
+              clicked option with the typed text. */}
+          <div
+            className="max-h-60 overflow-auto"
+            onMouseDown={(e) => e.preventDefault()}
+          >
             {filteredOptions.length > 0 &&
               filteredOptions.map((option) => (
                 <div
@@ -579,7 +602,7 @@ const InputSelect = React.forwardRef<HTMLInputElement, InputSelectProps>(
                     } else {
                       optionValue = option.value;
                     }
-                    handleAddTag(optionValue);
+                    addTagAndClose(optionValue);
                   }}
                 >
                   {option.label}
@@ -590,7 +613,7 @@ const InputSelect = React.forwardRef<HTMLInputElement, InputSelectProps>(
                 key={inputValue}
                 className="rounded-xl px-4 py-2 hover:bg-border-button cursor-pointer text-text-secondary w-full truncate"
                 onClick={() =>
-                  handleAddTag(
+                  addTagAndClose(
                     type === 'number'
                       ? Number(inputValue)
                       : type === 'date' || type === 'datetime'
