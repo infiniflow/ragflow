@@ -30,7 +30,7 @@ RAGFlow services (datasets, chats, retrieval, context)
 
 Use the built-in `POST /api/v1/mcp` route, or enable the optional listener when you need a separate `/mcp` endpoint or legacy SSE. Both are owned by the Go API process and call RAGFlow services directly.
 
-See [Use RAGFlow as an MCP Server](./use_ragflow_as_mcp_server.md) for endpoints and authentication, [RAGFlow MCP Tools](./mcp_tools.md) for the registered tools, [RAGFlow Context API](./context_api.md) for the read-only agentic-retrieval tool surface, and [RAGFlow MCP Client Examples](./mcp_client_example.md) for requests.
+See [Use RAGFlow as an MCP Server](./use_ragflow_as_mcp_server.md) for endpoints and authentication, [RAGFlow MCP Tools](./mcp_tools.md) for the core tools and the read-only context tools, and [RAGFlow MCP Client Examples](./mcp_client_example.md) for requests.
 
 ## Connect an external MCP server to RAGFlow
 
