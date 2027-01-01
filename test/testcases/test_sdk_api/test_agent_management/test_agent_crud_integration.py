@@ -37,7 +37,7 @@ def test_agent_crud_persistence(live_client, dsl):
     assert agent.canvas_type == "Agent"
     assert agent.permission == "me"
     assert agent.canvas_category == "agent_canvas"
-    assert agent.dsl.to_json() == dsl
+    assert agent.dsl.to_json() == {**dsl, "answer": [], "history": [], "messages": [], "path": [], "reference": []}
     assert live_client.delete_agent(agent.id) is None
     assert agent.id not in {row.id for row in live_client.list_agents()}
     with pytest.raises(Exception):
@@ -55,7 +55,7 @@ def test_agent_partial_updates_persist(live_client, dsl, patch):
     assert fresh.description == patch.get("description", "original")
     assert fresh.canvas_type == patch.get("canvas_type", "Agent")
     if "dsl" not in patch:
-        assert fresh.dsl.to_json() == dsl
+        assert fresh.dsl.to_json() == {**dsl, "answer": [], "history": [], "messages": [], "path": [], "reference": []}
     else:
         # Go omits an empty DSL map from the detail response (json omitempty).
         assert fresh.dsl is None
@@ -66,7 +66,7 @@ def test_agent_dsl_update_persists(live_client, dsl):
     agent = create_agent(live_client, dsl)
     dsl["graph"]["nodes"][0]["position"]["x"] = 90
     live_client.update_agent(agent.id, dsl=dsl)
-    assert live_client.get_agent(agent.id).dsl.to_json() == dsl
+    assert live_client.get_agent(agent.id).dsl.to_json() == {**dsl, "answer": [], "history": [], "messages": [], "path": [], "reference": []}
 
 
 @pytest.mark.parametrize(
@@ -96,7 +96,7 @@ def test_agent_update_rejects_nonobject_dsl(live_client, dsl, value):
     response = live_client.put(f"/agents/{agent.id}", {"dsl": value}).json()
     assert response["code"] != 0, response
     assert "dsl must be an object" in response["message"]
-    assert live_client.get_agent(agent.id).dsl.to_json() == dsl
+    assert live_client.get_agent(agent.id).dsl.to_json() == {**dsl, "answer": [], "history": [], "messages": [], "path": [], "reference": []}
 
 
 def test_agent_duplicate_title_contract(live_client, dsl):

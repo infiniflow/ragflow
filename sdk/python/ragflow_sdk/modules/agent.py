@@ -26,6 +26,8 @@ class Agent(Base):
         self.description = None
         self.dsl = None
         super().__init__(rag, res_dict)
+        if isinstance(self.dsl, Base):
+            self.dsl = Agent.Dsl(self.rag, self.dsl.to_json())
 
     class Dsl(Base):
         def __init__(self, rag, res_dict):
