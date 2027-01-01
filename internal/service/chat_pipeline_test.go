@@ -424,6 +424,33 @@ func TestDecorateAnswer_CitesThinkBlock(t *testing.T) {
 	}
 }
 
+func TestDecorateAnswer_ThinkCitationWithEmbeddingModel(t *testing.T) {
+	s := &ChatPipelineService{}
+	timer, _ := newTimerAndPrompt()
+	kb := map[string]interface{}{
+		"chunks": []map[string]interface{}{
+			{"chunk_id": "c1", "doc_id": "d1", "content_with_weight": "Unrelated"},
+			{"chunk_id": "c2", "doc_id": "d2", "content_with_weight": "Evidence"},
+		},
+		"doc_aggs": []interface{}{
+			map[string]interface{}{"doc_id": "d1"},
+			map[string]interface{}{"doc_id": "d2"},
+		},
+	}
+	const answer = "<think>Supported by [ID:1].</think>visible answer"
+	result := s.decorateAnswer(t.Context(), answer, kb, "", nil, 0, timer,
+		&modelModule.EmbeddingModel{}, 0, true, nil, "", nil, "", nil, true)
+	if result.Answer != answer {
+		t.Errorf("answer changed: %q", result.Answer)
+	}
+	if aggs, _ := result.Reference["doc_aggs"].([]interface{}); len(aggs) != 1 || aggs[0].(map[string]interface{})["doc_id"] != "d2" {
+		t.Fatalf("reference doc_aggs = %#v, want only d2", result.Reference["doc_aggs"])
+	}
+	if chunks, _ := result.Reference["chunks"].([]map[string]interface{}); len(chunks) != 2 || chunks[1]["id"] != "c2" {
+		t.Fatalf("citation index must still point to c2: %#v", result.Reference["chunks"])
+	}
+}
+
 // TestDecorateAnswer_PreCheckSkipsInsertCitations covers P0.11: when
 // the LLM already emitted canonical [ID:N] markers, insertCitations
 // is skipped (so we don't double-tag). We verify by checking that

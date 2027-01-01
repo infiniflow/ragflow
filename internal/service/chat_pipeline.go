@@ -3582,13 +3582,14 @@ func (s *ChatPipelineService) decorateAnswer(
 			think = RepairBadCitationFormats(think)
 			ans = RepairBadCitationFormats(ans)
 			normalizedOutput := normalizeArabicDigits(think + ans)
+			hasMarkers := HasCitationMarkers(normalizedOutput)
 			// Hydrate chunk embeddings that InsertCitations scores against.
 			// The agentic evidence pool reaches here with no `vector` key at
 			// all and the naive path ships zero placeholders, so the dimension
 			// comes from the embedding model whenever no chunk carries one.
 			// Only needed when we will actually call InsertCitations (the LLM
 			// did not emit markers).
-			if embModel != nil && !HasCitationMarkers(normalizedOutput) {
+			if embModel != nil && !hasMarkers {
 				dim := firstChunkVectorDim(chunksRaw)
 				if engine.Type(engine.Get()) == engine.EngineOpenGauss {
 					dim = storedChunkVectorDim(chunksRaw)
@@ -3605,14 +3606,13 @@ func (s *ChatPipelineService) decorateAnswer(
 				if _, err := HydrateChunkVectors(ctx, kbinfos, tenantIDs, nil, dim, engine.Get()); err != nil {
 					common.Warn("hydrate chunk vectors failed", zap.Error(err))
 				}
-			}
-			if embModel != nil && !HasCitationMarkers(ans) {
+
 				// Build chunkVectors aligned with chunksRaw. A chunk that still
 				// has no vector (or a mismatched dimension) scores as zeros so
 				// that chunk simply never wins a citation, instead of one
 				// vector-less chunk (an image chunk, a web snippet) suppressing
 				// every citation in the answer.
-				dim := firstChunkVectorDim(chunksRaw)
+				dim = firstChunkVectorDim(chunksRaw)
 				chunkVectors := make([][]float64, len(chunksRaw))
 				for i, cm := range chunksRaw {
 					cv := chunkVector(cm)
@@ -3631,7 +3631,7 @@ func (s *ChatPipelineService) decorateAnswer(
 						}
 					}
 				}
-			} else if HasCitationMarkers(normalizedOutput) {
+			} else if hasMarkers {
 				// P0.11 pre-check matched: collect indices from existing
 				// markers in both the thinking block and final answer.
 				citationIdx = make(map[int]struct{})
