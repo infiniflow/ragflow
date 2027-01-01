@@ -124,13 +124,18 @@ class DataSet(Base):
         ids: list[str] | None = None,
         name: str | None = None,
         keywords: str | None = None,
-        page_size: int = 30,
+        page_size: object = 30,
         orderby: str = "create_time",
         desc: bool = True,
         create_time_from: int = 0,
         create_time_to: int = 0,
     ) -> Iterator[Document]:
         """Yield matching document rows in server order, fetching one page at a time."""
+        # Fail fast locally: the server rejects page_size outside 1..100, so
+        # validating here names the argument and avoids a server round-trip.
+        # Bool and non-int values are rejected for the same reason.
+        if isinstance(page_size, bool) or not isinstance(page_size, int) or not 1 <= page_size <= 100:
+            raise ValueError("page_size must be between 1 and 100")
         # Capture the selection before returning the lazy iterator.
         return self._iter_document_rows(
             id=id,
