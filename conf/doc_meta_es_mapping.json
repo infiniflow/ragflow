@@ -23,6 +23,22 @@
       "meta_fields": {
         "type": "object",
         "dynamic": true,
+        "dynamic_templates": [
+          {
+            "meta_fields_long_strings": {
+              "match_mapping_type": "string",
+              "mapping": {
+                "type": "text",
+                "fields": {
+                  "keyword": {
+                    "type": "keyword",
+                    "ignore_above": 8191
+                  }
+                }
+              }
+            }
+          }
+        ],
         "properties": {
           "work_experience_years": {
             "type": "double"
