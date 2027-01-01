@@ -764,6 +764,35 @@ func TestToInternalMessagesUnsupportedPartsFallBackToString(t *testing.T) {
 // a whole parallel batch collapses into a single call — the last ID wins and
 // the other calls' results are orphaned on replay (MiniMax:
 // `tool result's tool id(X) not found`).
+func TestToolCallsThoughtSignatureRoundTrip(t *testing.T) {
+	extra := map[string]any{"thought_signature": "c2lnLWE="}
+	original := []schema.ToolCall{
+		{ID: "call_a", Type: "function", Extra: extra, Function: schema.FunctionCall{Name: "t1", Arguments: "{}"}},
+		{ID: "call_b", Type: "function", Function: schema.FunctionCall{Name: "t2", Arguments: "{}"}},
+	}
+	internal := toolCallsToInternal(original)
+	if got, _ := internal[0]["thought_signature"].(string); got != "c2lnLWE=" {
+		t.Fatalf("internal thought_signature = %v, want %q", internal[0]["thought_signature"], "c2lnLWE=")
+	}
+	if _, ok := internal[1]["thought_signature"]; ok {
+		t.Fatalf("unsigned internal call has thought_signature: %#v", internal[1])
+	}
+
+	back := toolCallsFromInternal(internal)
+	if len(back) != 2 {
+		t.Fatalf("tool calls len = %d, want 2", len(back))
+	}
+	if got := back[0].Extra["thought_signature"]; got != "c2lnLWE=" {
+		t.Fatalf("Extra[thought_signature] = %v, want %q", got, "c2lnLWE=")
+	}
+	if back[1].Extra != nil {
+		t.Fatalf("unsigned call Extra = %#v, want nil", back[1].Extra)
+	}
+	if back[0].Index == nil || *back[0].Index != 0 || back[1].Index == nil || *back[1].Index != 1 {
+		t.Fatalf("Index not preserved: %+v", back)
+	}
+}
+
 func TestToolCallsFromInternalSetsIndex(t *testing.T) {
 	calls := []map[string]interface{}{
 		{"id": "call_a_1", "type": "function", "function": map[string]interface{}{"name": "t1", "arguments": "{}"}},
