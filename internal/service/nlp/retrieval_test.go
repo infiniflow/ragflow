@@ -511,6 +511,78 @@ func TestRetrievalFirstPageWithRerankModelCallsReranker(t *testing.T) {
 	}
 }
 
+func TestRetrievalRerankLogitThreshold(t *testing.T) {
+	const query = "red blue green gold"
+	newRetrievalTestDB(t, "doc-1")
+	old := globalQueryBuilder
+	globalQueryBuilder = NewQueryBuilder()
+	defer func() { globalQueryBuilder = old }()
+
+	weak := []float64{-9, -8.5, -8}
+	for _, tc := range []struct {
+		name              string
+		logits            []float64
+		threshold, weight *float64
+		match             bool
+		want              map[string]float64
+	}{
+		{"weak before filtering", weak, new(0.0), nil, false, map[string]float64{"beta": 0.000123395, "gamma": 0.000203427, "delta": 0.000335350}},
+		{"weak default", weak, nil, nil, false, nil},
+		{"weak model heavy", weak, nil, new(0.7), false, nil},
+		{"strong", []float64{4, 4.5, 5}, nil, nil, false, map[string]float64{"beta": 0.982013790, "gamma": 0.989013057, "delta": 0.993307149}},
+		{"mixed", []float64{-5, 0, 5}, nil, nil, false, map[string]float64{"delta": 0.993307149}},
+		{"keyword match", weak, nil, nil, true, map[string]float64{query: 0.000335350}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			docs := []string{"beta", "gamma", "delta"}
+			if tc.match {
+				docs[2] = query
+			}
+			engine := &retrievalCountEngine{}
+			driver := &scoringDriver{}
+			for i, doc := range docs {
+				engine.rows = append(engine.rows, map[string]interface{}{
+					"id": doc, "doc_id": "doc-1", "content_ltks": doc, "content_with_weight": doc, "_score": 0.9 - float64(i)*0.1,
+				})
+				driver.results = append(driver.results, modelModule.RerankResult{Index: i, RelevanceScore: tc.logits[i]})
+			}
+			service := NewRetrievalService(engine, &dao.DocumentDAO{})
+			result, err := service.Retrieval(t.Context(), &RetrievalRequest{
+				Question: query, TenantIDs: []string{"tenant-1"}, Page: 1, PageSize: 3,
+				RerankModel:         modelModule.NewRerankModel(driver, nil, nil, 0),
+				SimilarityThreshold: tc.threshold, VectorSimilarityWeight: tc.weight,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(driver.documents, docs) {
+				t.Fatalf("reranked %v, want %v", driver.documents, docs)
+			}
+			if result.Total != int64(len(tc.want)) || len(result.Chunks) != len(tc.want) || (result.Total == 0 && len(result.DocAggs) != 0) {
+				t.Fatalf("got %+v, want matches %v", result, tc.want)
+			}
+			remaining := maps.Clone(tc.want)
+			for _, chunk := range result.Chunks {
+				id := chunk["chunk_id"].(string)
+				model, ok := remaining[id]
+				if !ok {
+					t.Fatalf("unexpected chunk %q", id)
+				}
+				delete(remaining, id)
+				term := chunk["term_similarity"].(float64)
+				wantTerm := 0.0
+				if id == query {
+					wantTerm = 1
+				}
+				got := []float64{chunk["vector_similarity"].(float64), chunk["similarity"].(float64)}
+				if !floatsClose(got, []float64{model, 0.7*term + 0.3*model}, 1e-9) || !(math.Abs(term-wantTerm) < 1e-5) {
+					t.Fatalf("%s: model and blend %v, term %v, want model %v and term %v", id, got, term, model, wantTerm)
+				}
+			}
+		})
+	}
+}
+
 // TestRetrievalPreservesCompilationKindWhenPresent verifies that compile_kwd and source_doc_ids are preserved in compiled chunks.
 func TestRetrievalPreservesCompilationKindWhenPresent(t *testing.T) {
 	newRetrievalTestDB(t, "doc-1")
