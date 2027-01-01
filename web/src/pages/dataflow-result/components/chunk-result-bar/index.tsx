@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Button } from '@/components/ui/button';
 import { useTranslate } from '@/hooks/common-hooks';
 import { cn } from '@/lib/utils';
@@ -29,7 +45,7 @@ export default function ChunkResultBar({
   };
   return (
     <div className="flex gap-2">
-      <div className="flex items-center gap-1 bg-bg-card text-muted-foreground w-fit h-[35px] rounded-md p-1">
+      <div className="flex items-center gap-1 bg-bg-card text-text-secondary w-fit h-[35px] rounded-md p-1">
         {textSelectOptions.map((option) => (
           <div
             key={option.value}
@@ -50,7 +66,7 @@ export default function ChunkResultBar({
         <Button
           onClick={() => createChunk('')}
           variant={'secondary'}
-          className="bg-bg-card text-muted-foreground hover:bg-bg-card"
+          className="bg-bg-card text-text-secondary hover:bg-bg-card"
         >
           <Plus size={44} />
         </Button>

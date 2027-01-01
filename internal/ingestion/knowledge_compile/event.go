@@ -12,9 +12,9 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
-// Package knowledge_compile implements the dataset-level post-processing consumer described in
-// docs/develop/knowledge_compile_design.md §11 (Option E).
+// Package knowledge_compile implements the dataset-level post-processing consumer.
 //
 // Pipeline (KnowledgeCompiler, per document) writes compiled chunks with
 // available_int=0. Its completion/deletion is recorded by appending a
@@ -23,8 +23,9 @@
 // competing workers claims a closed batch (backlog -> inflight) per KB, runs
 // dataset-level dedup on that batch, and writes the merged dataset-level
 // products with available_int=1. The MySQL scheduling row and its backlog and
-// inflight tables are the scheduling system of record; the row lock serializes
-// same-KB processing.
+// inflight tables are the scheduling system of record. Queue publishers
+// serialize position allocation on the scheduler row; destructive compiler
+// writes use a separate per-dataset fence.
 package knowledge_compile
 
 import (
@@ -87,6 +88,11 @@ func SetScheduler(s Publisher) {
 	defaultPublisher = s
 	if c, ok := s.(Claimer); ok {
 		defaultClaimer = c
+	} else {
+		// Clearing the publisher must not leave a claimer bound to the previous
+		// database behind (SetScheduler(nil) is how tests restore the process
+		// default).
+		defaultClaimer = nil
 	}
 }
 

@@ -1,5 +1,3 @@
-//go:build !desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build !desktop
 
 package channels
 
@@ -163,8 +163,8 @@ func newWeComChannelFromConfig(accountID string, cfg map[string]any) (*wecomChan
 		connectionType = "webhook"
 	}
 	if connectionType != "websocket" {
-		// Python treats every non-websocket value as webhook. Keep the same
-		// effective runtime path while still applying webhook validation.
+		// Treat every non-websocket value as webhook while still applying
+		// webhook validation.
 		connectionType = "webhook"
 	}
 
@@ -873,8 +873,8 @@ func weComStringValue(value any) string {
 	return strings.TrimSpace(fmt.Sprint(value))
 }
 
-// weComRawStringValue mirrors Python's str(value or "") conversion for
-// message fields without changing user-visible whitespace.
+// weComRawStringValue converts a message field to a string, returning "" for
+// nil without changing user-visible whitespace.
 func weComRawStringValue(value any) string {
 	if value == nil {
 		return ""

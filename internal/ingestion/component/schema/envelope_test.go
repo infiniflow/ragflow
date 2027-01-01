@@ -1,16 +1,18 @@
-// Copyright 2025 Infiniflow, Inc. All rights reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package schema
 
@@ -140,7 +142,7 @@ func TestDecodeChunkInputsMatchesWireAndOwnsMutableFields(t *testing.T) {
 		ID:        "id",
 		Questions: []string{"one"},
 		Positions: json.RawMessage("[[1,2]]"),
-		Extra:     map[string]json.RawMessage{"custom": json.RawMessage(`"old"`)},
+		Fields:    map[string]any{"custom": "old"},
 	}
 	for _, payload := range []map[string]any{
 		{"chunks": []ChunkDoc{source}, "name": "file"},
@@ -167,7 +169,7 @@ func TestDecodeChunkInputsMatchesWireAndOwnsMutableFields(t *testing.T) {
 		}
 		if len(got.Chunks) > 0 && len(got.Chunks[0].Questions) > 0 {
 			got.Chunks[0].Questions[0] = "changed"
-			got.Chunks[0].Extra["custom"][1] = 'X'
+			got.Chunks[0].Fields["custom"] = "changed"
 			got.Chunks[0].Positions[2] = '9'
 		}
 		after, err := json.Marshal(payload)

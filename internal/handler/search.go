@@ -116,8 +116,8 @@ func (h *SearchHandler) ListSearches(c *gin.Context) {
 
 	ownerIDs := getOwnerIDs(c)
 
-	// Keep body parsing as a compatibility fallback for existing callers that
-	// send owner_ids in a GET body. Python reads owner_ids from the query.
+	// Keep body parsing as a fallback for callers that send owner_ids in a GET
+	// body when owner_ids is not provided in the query string.
 	var req service.ListSearchAppsRequest
 	if len(ownerIDs) == 0 && c.Request.ContentLength > 0 {
 		if err := c.ShouldBindJSON(&req); err != nil {
@@ -171,11 +171,11 @@ func (h *SearchHandler) CreateSearch(c *gin.Context) {
 		common.RespondError(c, errorCode, err.Error())
 		return
 	}
-	if !billingEnforceApps(c, user.ID) {
+	if !billingEnforceApps(c, activeRequestTenantID(c, user.ID)) {
 		return
 	}
 
-	// Parse request body (same as Python get_request_json())
+	// Parse request body
 	var req CreateSearchRequest
 	if err = c.ShouldBindJSON(&req); err != nil {
 		common.Respond(c, http.StatusInternalServerError, common.CodeBadRequest, nil, "Invalid request body: "+err.Error())
@@ -187,7 +187,7 @@ func (h *SearchHandler) CreateSearch(c *gin.Context) {
 		return
 	}
 
-	// Create search (same as Python SearchService.save within DB.atomic())
+	// Create search
 	ctx := c.Request.Context()
 	result, err := h.searchService.CreateSearch(ctx, req.Name, req.Description)
 	if err != nil {
@@ -197,7 +197,7 @@ func (h *SearchHandler) CreateSearch(c *gin.Context) {
 
 	common.SetOperationResource(c, "search_id", result.SearchID)
 
-	// Return success response (same as Python get_json_result(data={"search_id": req["id"]}))
+	// Return success response
 	common.RespondSuccess(c, result, "success")
 }
 
@@ -211,7 +211,7 @@ func (h *SearchHandler) CreateSearch(c *gin.Context) {
 // @Success 200 {object} entity.Search
 // @Router /api/v1/searches/{search_id} [get]
 func (h *SearchHandler) GetSearch(c *gin.Context) {
-	// Get search_id from path parameter (same as Python <search_id>)
+	// Get search_id from path parameter
 	searchID := c.Param("search_id")
 	if searchID == "" {
 		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "search_id is required")
@@ -238,7 +238,7 @@ func (h *SearchHandler) GetSearch(c *gin.Context) {
 		return
 	}
 
-	// Convert to response format (same as Python get_json_result(data=search))
+	// Convert to response format
 	result := map[string]interface{}{
 		"id":                  search.ID,
 		"user_id":             search.UserID,
@@ -273,7 +273,7 @@ func (h *SearchHandler) DeleteSearch(c *gin.Context) {
 	common.StartOperationLog(c, "delete_search")
 	defer common.FinishOperationLog(c)
 
-	// Get search_id from path parameter (same as Python <search_id>)
+	// Get search_id from path parameter
 	searchID := c.Param("search_id")
 	if searchID == "" {
 		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "search_id is required")
@@ -309,7 +309,7 @@ func (h *SearchHandler) UpdateSearch(c *gin.Context) {
 	common.StartOperationLog(c, "update_search")
 	defer common.FinishOperationLog(c)
 
-	// Get search_id from path parameter (same as Python <search_id>)
+	// Get search_id from path parameter
 	searchID := c.Param("search_id")
 	if searchID == "" {
 		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "search_id is required")
@@ -323,7 +323,7 @@ func (h *SearchHandler) UpdateSearch(c *gin.Context) {
 		return
 	}
 
-	// Validate name (same as Python validation)
+	// Validate name
 	if err := common.ValidateNameRunes(req.Name, common.NameLimit128); err != nil {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
@@ -351,7 +351,7 @@ func (h *SearchHandler) UpdateSearch(c *gin.Context) {
 		return
 	}
 
-	// Convert to response format (same as Python updated_search.to_dict())
+	// Convert to response format
 	result := map[string]interface{}{
 		"id":            updatedSearch.ID,
 		"tenant_id":     updatedSearch.TenantID,
@@ -387,8 +387,8 @@ func (h *SearchHandler) Completion(c *gin.Context) {
 	if searchSvc == nil {
 		searchSvc = service.NewSearchService()
 	}
-	ctx := c.Request.Context()
-	plan, code, err := searchSvc.PrepareCompletion(ctx, c.Param("search_id"), &req)
+	ctx := permission.NewBotExecutionContext(c.Request.Context())
+	ctx, plan, code, err := searchSvc.PrepareCompletion(ctx, c.Param("search_id"), &req)
 	if err != nil {
 		if respondPermissionErrorIf(c, err, true) {
 			return
@@ -429,7 +429,7 @@ func (h *SearchHandler) Completion(c *gin.Context) {
 		return
 	}
 
-	ctx, cancel := context.WithCancel(c.Request.Context())
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	ctx = permission.WithTenantID(ctx, plan.TenantID)
 	adapter := &service.TenantStreamAdapter{Factory: h.modelFactory, ModelID: plan.ModelID, TenantID: plan.TenantID}

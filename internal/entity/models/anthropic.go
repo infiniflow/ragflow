@@ -28,9 +28,43 @@ import (
 	"ragflow/internal/common"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const anthropicVersion = "2023-06-01"
+
+// anthropicDefaultMaxTokens is the fallback budget when neither the caller nor
+// the model catalog declares one. The Messages API requires max_tokens.
+const anthropicDefaultMaxTokens = 1024
+
+// anthropicNonStreamingMaxTokens bounds catalog-derived budgets on
+// non-streaming calls: Anthropic expects a non-streaming reply to finish within
+// ten minutes and estimates 128k output tokens per hour, which is 21333 tokens
+// in 600s; above that bound it asks callers to stream instead.
+const anthropicNonStreamingMaxTokens = 21333
+
+// decodeToolInput unmarshals tool-call arguments with UseNumber so integer
+// literals survive the string → object → request-body round trip; plain
+// Unmarshal widens numbers to float64 and corrupts values beyond 2^53.
+func decodeToolInput(arguments string, input *map[string]any) error {
+	dec := json.NewDecoder(strings.NewReader(arguments))
+	dec.UseNumber()
+	if err := dec.Decode(input); err != nil {
+		return err
+	}
+	// Reject trailing data the way json.Unmarshal would. A second decode must
+	// hit io.EOF; dec.More() cannot do this job because a following '{' makes
+	// it return true while dec.Token() consumes that delimiter without error,
+	// silently accepting {"a":1}{"a":2} and keeping only the first object.
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("unexpected trailing data in tool input")
+	}
+	return nil
+}
 
 // AnthropicModel implements ModelDriver for Claude models through the
 // Anthropic Messages API.
@@ -97,7 +131,7 @@ func (a *AnthropicModel) ChatWithMessages(ctx context.Context, modelName string,
 	if systemPrompt != "" {
 		reqBody["system"] = systemPrompt
 	}
-	if err := applyAnthropicChatConfig(reqBody, withClaudeSamplingPolicy(modelName, chatModelConfig)); err != nil {
+	if err := applyAnthropicChatConfig(reqBody, modelName, withClaudeSamplingPolicy(modelName, chatModelConfig), anthropicNonStreamingMaxTokens); err != nil {
 		return nil, err
 	}
 
@@ -128,15 +162,124 @@ func (a *AnthropicModel) ChatWithMessages(ctx context.Context, modelName string,
 	return parseChatCompletionResponse(body, chatModelConfig, modelUsage, parseAnthropicChatResponse)
 }
 
-func applyAnthropicChatConfig(reqBody map[string]interface{}, chatModelConfig *ChatConfig) error {
-	reqBody["max_tokens"] = 1024
+// anthropicMaxTokens resolves max_tokens from the caller or the Anthropic
+// catalog, including dated entries for undated names and aliases. It falls back
+// to the global alias entry, then the default if its budget is invalid. Derived
+// budgets are bounded by derivedCap when positive; zero leaves them uncapped.
+func anthropicMaxTokens(modelName string, chatModelConfig *ChatConfig, derivedCap int) int {
+	if chatModelConfig != nil && chatModelConfig.MaxTokens != nil {
+		return *chatModelConfig.MaxTokens
+	}
+	if pm := GetProviderManager(); pm != nil {
+		model, err := pm.GetModelByName("Anthropic", modelName)
+		if err != nil || model == nil {
+			aliasModel := pm.GetModelByNameOrAlias(modelName)
+			bases := []string{modelName}
+			if aliasModel != nil {
+				base := aliasModel.Name
+				if slash := strings.LastIndex(base, "/"); slash >= 0 {
+					base = base[slash+1:]
+				}
+				if base != "" && !strings.EqualFold(base, modelName) {
+					bases = append(bases, base)
+				}
+			}
+			model = nil
+			if provider := pm.FindProvider("Anthropic"); provider != nil {
+				for _, base := range bases {
+					if base == "" {
+						continue
+					}
+					if canonical := pm.FindModel(provider, base); canonical != nil {
+						model = canonical
+						break
+					}
+					for _, candidate := range provider.Models {
+						if candidate != nil && isAnthropicDatedName(candidate.Name, base) &&
+							(model == nil || candidate.Name[len(candidate.Name)-8:] > model.Name[len(model.Name)-8:]) {
+							model = candidate
+						}
+					}
+					if model != nil {
+						break
+					}
+				}
+			}
+			if model == nil {
+				model = aliasModel
+			}
+		}
+		if model != nil && model.MaxOutput != nil && *model.MaxOutput > 0 &&
+			(model.ContextLength == nil || *model.MaxOutput < *model.ContextLength) {
+			if derivedCap > 0 && *model.MaxOutput > derivedCap {
+				return derivedCap
+			}
+			return *model.MaxOutput
+		}
+	}
+	return anthropicDefaultMaxTokens
+}
+
+func isAnthropicDatedName(name, base string) bool {
+	if len(name) != len(base)+9 || !strings.EqualFold(name[:len(base)], base) || name[len(base)] != '-' {
+		return false
+	}
+	for _, digit := range name[len(base)+1:] {
+		if digit < '0' || digit > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// anthropicSupportsThinking accepts the thinking parameter on Claude 3.7 and
+// later; older Claude 3.x models reject the field outright.
+func anthropicSupportsThinking(modelName string) bool {
+	major, minor, ok := claudeVersion(strings.ToLower(modelName))
+	return ok && (major > 3 || (major == 3 && minor >= 7))
+}
+
+// anthropicSupportsThinkingDisabled excludes model generations that reject
+// the disabled thinking configuration despite supporting thinking controls.
+func anthropicSupportsThinkingDisabled(modelName string) bool {
+	name := strings.ToLower(modelName)
+	if !anthropicSupportsThinking(name) {
+		return false
+	}
+	for _, unsupported := range []string{
+		"claude-fable-5",
+		"claude-mythos-5",
+		"claude-opus-5-5",
+		"claude-opus-5-6",
+		"claude-sonnet-5-5",
+		"claude-sonnet-5-6",
+	} {
+		if strings.HasPrefix(name, unsupported) {
+			return false
+		}
+	}
+	return true
+}
+
+// anthropicStreamTimeout sizes a streaming deadline from its max_tokens budget
+// at 128k tokens per hour, keeping streamCallTimeout as the minimum.
+func anthropicStreamTimeout(maxTokens int) time.Duration {
+	budget := time.Duration(maxTokens) * (time.Hour / 128000)
+	if budget < streamCallTimeout {
+		return streamCallTimeout
+	}
+	return budget
+}
+
+func applyAnthropicChatConfig(reqBody map[string]interface{}, modelName string, chatModelConfig *ChatConfig, derivedCap int) error {
+	reqBody["max_tokens"] = anthropicMaxTokens(modelName, chatModelConfig, derivedCap)
 	if chatModelConfig == nil {
 		return nil
 	}
-	if chatModelConfig.MaxTokens != nil {
-		reqBody["max_tokens"] = *chatModelConfig.MaxTokens
-	} else {
-		reqBody["max_tokens"] = 1024 // default when not configured
+	// Unset or enabled thinking keeps the server-side default, since manual
+	// extended thinking needs a budget_tokens the caller did not supply.
+	if (chatModelConfig.RequireThinkingOff || chatModelConfig.PreferThinkingOff) && anthropicSupportsThinkingDisabled(modelName) {
+		reqBody["thinking"] = map[string]any{"type": "disabled"}
 	}
 	if chatModelConfig.Temperature != nil {
 		reqBody["temperature"] = *chatModelConfig.Temperature
@@ -271,7 +414,7 @@ func anthropicMessages(messages []Message) ([]map[string]interface{}, string, er
 				id, _ := call["id"].(string)
 				arguments, _ := function["arguments"].(string)
 				var input map[string]any
-				if id == "" || name == "" || json.Unmarshal([]byte(arguments), &input) != nil || input == nil {
+				if id == "" || name == "" || decodeToolInput(arguments, &input) != nil || input == nil {
 					return nil, "", fmt.Errorf("anthropic: invalid assistant tool call")
 				}
 				blocks = append(blocks, map[string]any{"type": "tool_use", "id": id, "name": name, "input": input})
@@ -467,8 +610,22 @@ func parseAnthropicChatResponse(body []byte, _ *ChatConfig) (chatResponseParts, 
 			OutputTokens int `json:"output_tokens"`
 		} `json:"usage"`
 	}
-	if err := json.Unmarshal(body, &result); err != nil {
+	// UseNumber keeps tool input integers intact across the
+	// decode → re-marshal round trip below; a plain Unmarshal widens every
+	// number to float64 and silently corrupts values beyond 2^53.
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	if err := dec.Decode(&result); err != nil {
 		return chatResponseParts{}, fmt.Errorf("failed to parse response: %w", err)
+	}
+	// Reject trailing data the way the previous json.Unmarshal did; a decoder
+	// otherwise accepts any bytes after the first top-level value.
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err != nil {
+			return chatResponseParts{}, fmt.Errorf("failed to parse response: %w", err)
+		}
+		return chatResponseParts{}, fmt.Errorf("failed to parse response: unexpected trailing data")
 	}
 	if len(result.Content) == 0 {
 		return chatResponseParts{}, fmt.Errorf("no content in Anthropic response")
@@ -653,7 +810,7 @@ func (a *AnthropicModel) ChatStreamlyWithSender(ctx context.Context, modelName s
 	if systemPrompt != "" {
 		reqBody["system"] = systemPrompt
 	}
-	if err := applyAnthropicChatConfig(reqBody, withClaudeSamplingPolicy(modelName, modelConfig)); err != nil {
+	if err := applyAnthropicChatConfig(reqBody, modelName, withClaudeSamplingPolicy(modelName, modelConfig), 0); err != nil {
 		return err
 	}
 
@@ -662,7 +819,8 @@ func (a *AnthropicModel) ChatStreamlyWithSender(ctx context.Context, modelName s
 		return fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, streamCallTimeout)
+	maxTokens, _ := reqBody["max_tokens"].(int)
+	ctx, cancel := context.WithTimeout(ctx, anthropicStreamTimeout(maxTokens))
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewBuffer(jsonData))
@@ -740,7 +898,7 @@ func (a *AnthropicModel) ChatStreamlyWithSender(ctx context.Context, modelName s
 			index, ok := event["index"].(float64)
 			if tool := pendingTools[index]; ok && tool != nil {
 				if tool.partial.Len() > 0 {
-					if err := json.Unmarshal([]byte(tool.partial.String()), &tool.input); err != nil {
+					if err := decodeToolInput(tool.partial.String(), &tool.input); err != nil {
 						return fmt.Errorf("anthropic: invalid streamed tool input: %w", err)
 					}
 				}

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build cgo
 
 // Package pdfsync provides a single process-wide mutex that serializes ALL
@@ -20,24 +36,36 @@
 // cases; two mutexes are only correct in the two-instance case.
 package pdfsync
 
-import "sync"
+import (
+	"context"
+
+	"golang.org/x/sync/semaphore"
+)
 
 // Mu serializes all PDFium C API calls across every binding linked into the
-// process. Acquire it (via With / WithErr) around every FPDF_* call and every
-// pdf_oxide Rust call that re-enters the same PDFium instance.
-var Mu sync.Mutex
+// process. A single permit lets callers cancel a wait without interrupting
+// a native call or leaving a goroutine queued on the lock.
+var Mu = semaphore.NewWeighted(1)
+
+// WithContext waits for the shared PDFium mutex or ctx cancellation.
+// Once started, f runs to completion under the lock.
+func WithContext(ctx context.Context, f func()) error {
+	if err := Mu.Acquire(ctx, 1); err != nil {
+		return err
+	}
+	defer Mu.Release(1)
+	f()
+	return nil
+}
 
 // With runs f while holding the shared PDFium mutex.
 func With(f func()) {
-	Mu.Lock()
-	defer Mu.Unlock()
-	f()
+	_ = WithContext(context.Background(), f)
 }
 
 // WithErr runs f while holding the shared PDFium mutex and propagates its
 // error unchanged.
-func WithErr(f func() error) error {
-	Mu.Lock()
-	defer Mu.Unlock()
-	return f()
+func WithErr(f func() error) (err error) {
+	With(func() { err = f() })
+	return err
 }

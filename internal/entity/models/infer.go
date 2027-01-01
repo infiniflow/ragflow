@@ -1,9 +1,24 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package models
 
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 )
 
 // InferModel drives Infer (https://infer.flow7.org/v1), an OpenAI-compatible
@@ -34,41 +49,22 @@ func (m *InferModel) NewInstance(baseURL map[string]string) ModelDriver {
 	return NewInferModel(baseURL, m.baseModel.URLSuffix)
 }
 
-// inferModelList is the GET /models response. A generation model's entry
-// carries relay.generation.
-type inferModelList struct {
-	Data []struct {
-		ID    string `json:"id"`
-		Relay struct {
-			Generation json.RawMessage `json:"generation"`
-		} `json:"relay"`
-	} `json:"data"`
+type inferModelEntry struct {
+	ID    string `json:"id"`
+	Relay struct {
+		Generation json.RawMessage `json:"generation"`
+	} `json:"relay"`
 }
 
 // ListModels lists the models the API key can call, without image and video
 // generation models.
 func (m *InferModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
-	if err := m.baseModel.APIConfigCheck(apiConfig); err != nil {
-		return nil, err
-	}
-
-	url, err := m.baseModel.EndpointURL(apiConfig, m.baseModel.URLSuffix.Models)
+	entries, err := fetchModelEntries[inferModelEntry](ctx, &m.baseModel, apiConfig, allowMissingModelData)
 	if err != nil {
 		return nil, err
 	}
-
-	body, err := m.baseModel.doGetRequest(ctx, url, apiConfig, nonStreamCallTimeout)
-	if err != nil {
-		return nil, err
-	}
-
-	var list inferModelList
-	if err = json.Unmarshal(body, &list); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
-	}
-
-	models := make([]ListModelResponse, 0, len(list.Data))
-	for _, item := range list.Data {
+	models := make([]ListModelResponse, 0, len(entries))
+	for _, item := range entries {
 		if item.ID == "" {
 			continue
 		}

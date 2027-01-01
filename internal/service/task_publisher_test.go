@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package service
 
 import (
@@ -101,5 +117,66 @@ func TestMessageQueueTaskPublisherNilEngineFallsBackToGlobal(t *testing.T) {
 	}
 	if len(globalMQ.messages) != 1 {
 		t.Fatalf("global fallback got %d publishes, want 1", len(globalMQ.messages))
+	}
+}
+
+type recordingSyncerMQ struct {
+	engine.MessageQueue
+	mu      sync.Mutex
+	publish []string
+	wakeup  []string
+}
+
+func (r *recordingSyncerMQ) PublishSyncerTask(taskID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.publish = append(r.publish, taskID)
+	return nil
+}
+
+func (r *recordingSyncerMQ) PublishSyncerTaskWakeup(taskID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.wakeup = append(r.wakeup, taskID)
+	return nil
+}
+
+type fallbackOnlySyncerMQ struct {
+	engine.MessageQueue
+	mu      sync.Mutex
+	publish []string
+}
+
+func (r *fallbackOnlySyncerMQ) PublishSyncerTask(taskID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.publish = append(r.publish, taskID)
+	return nil
+}
+
+func TestWakeupSyncerTasksPrefersNonDeduplicatedWakeup(t *testing.T) {
+	mq := &recordingSyncerMQ{}
+	orig := engine.GetMessageQueueEngine()
+	engine.SetMessageQueueEngine(mq)
+	t.Cleanup(func() { engine.SetMessageQueueEngine(orig) })
+
+	WakeupSyncerTasks([]string{"t1", "", "t2"})
+	if len(mq.wakeup) != 2 || mq.wakeup[0] != "t1" || mq.wakeup[1] != "t2" {
+		t.Fatalf("wakeups = %v, want [t1 t2]", mq.wakeup)
+	}
+	if len(mq.publish) != 0 {
+		t.Fatalf("deduplicated PublishSyncerTask called %d times, want 0", len(mq.publish))
+	}
+}
+
+func TestWakeupSyncerTasksFallsBackToPublish(t *testing.T) {
+	mq := &fallbackOnlySyncerMQ{}
+	orig := engine.GetMessageQueueEngine()
+	engine.SetMessageQueueEngine(mq)
+	t.Cleanup(func() { engine.SetMessageQueueEngine(orig) })
+
+	WakeupSyncerTasks([]string{"t1"})
+	if len(mq.publish) != 1 || mq.publish[0] != "t1" {
+		t.Fatalf("fallback publishes = %v, want [t1]", mq.publish)
 	}
 }

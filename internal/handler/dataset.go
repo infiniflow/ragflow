@@ -130,6 +130,16 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 	}
 	terms := orderTerms(sortTerms, orderby, desc)
 
+	includeParsingStatus := false
+	if raw := c.Query("include_parsing_status"); raw != "" {
+		parsed, ok := parsePythonBool(raw)
+		if !ok {
+			common.RespondError(c, common.CodeArgumentError, "Input should be a valid boolean, unable to interpret input")
+			return
+		}
+		includeParsingStatus = parsed
+	}
+
 	keywords := c.Query("keywords")
 	parserID := c.Query("parser_id")
 	accessUserID := strings.TrimSpace(c.Query("access_user_id"))
@@ -208,6 +218,12 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 		common.RespondError(c, code, err.Error())
 		return
 	}
+	if includeParsingStatus {
+		if code, err := h.datasetsService.AttachParsingStatus(ctx, data); err != nil {
+			common.RespondError(c, code, err.Error())
+			return
+		}
+	}
 
 	common.RespondSuccessList(c, data, "success", total)
 }
@@ -262,8 +278,7 @@ func (h *DatasetsHandler) CreateDataset(c *gin.Context) {
 		tenantID = user.ID
 	}
 
-	// Application quota: every new dataset counts as one app, matching
-	// Python's check_dynamic_resources(apps=1).
+	// Application quota: every new dataset counts as one app.
 	if billingService := billing.Get(); billingService != nil && billingService.Enabled() {
 		if quotaErr := billingService.CheckResources(ctx, tenantID, billing.ResourceDelta{Apps: 1}); quotaErr != nil {
 			var insufficient *billing.InsufficientResourceError
@@ -330,9 +345,8 @@ func parsePythonBool(s string) (bool, bool) {
 	return false, false
 }
 
-// parseJSONRequestObject mirrors Python's validate_and_parse_json_request:
-// content-type check first, then JSON syntax, then object shape. On failure, it
-// writes the error response and returns ok=false.
+// parseJSONRequestObject validates content-type first, then JSON syntax, then
+// object shape. On failure, it writes the error response and returns an error.
 func parseJSONRequestObject(c *gin.Context) ([]byte, map[string]interface{}, error) {
 	if c.ContentType() != "application/json" {
 		common.RespondError(c, common.CodeArgumentError, fmt.Sprintf("Unsupported content type: Expected application/json, got %s", c.GetHeader("Content-Type")))
@@ -394,9 +408,8 @@ func pythonJSONTypeName(v interface{}) string {
 	}
 }
 
-// listDatasetsAllowedParams mirrors the query field set of Python's
-// ListDatasetReq (BaseListReq + dataset filters; `type` is handled
-// before validation in the Python endpoint).
+// listDatasetsAllowedParams is the allowed query parameter set for listing
+// datasets (pagination/sorting, dataset filters, and type).
 var listDatasetsAllowedParams = map[string]bool{
 	"id": true, "ids": true, "name": true, "page": true, "page_size": true,
 	"orderby": true, "desc": true, "sort": true, "include_parsing_status": true,
@@ -410,9 +423,8 @@ var createDatasetAllowedFields = map[string]bool{
 	"pipeline_id": true, "pipeline_version_id": true, "parse_type": true,
 }
 
-// updateDatasetAllowedFields mirrors the field set of Python's UpdateDatasetReq
-// (CreateDatasetReq fields + dataset_id/pagerank/language/connectors). The
-// enterprise build adds parser_config_defaults - the settings panel's starting
+// updateDatasetAllowedFields is the allowed JSON field set for dataset updates.
+// The enterprise build adds parser_config_defaults - the settings panel's starting
 // values, which its version diff reads while the version is written.
 var updateDatasetAllowedFields = map[string]bool{
 	"name": true, "avatar": true, "description": true, "embedding_model": true,
@@ -461,11 +473,11 @@ func (h *DatasetsHandler) UpdateDataset(c *gin.Context) {
 	}
 
 	// Detect an explicitly provided parser_config key (even {} or null) so it is not
-	// rejected as "no properties were modified", mirroring the Python contract.
+	// rejected as "no properties were modified".
 	var providedFields map[string]json.RawMessage
 	if err = json.Unmarshal(bodyBytes, &providedFields); err == nil {
 		_, req.ParserConfigProvided = providedFields["parser_config"]
-		// Mirror pydantic's extra="forbid" on UpdateDatasetReq.
+		// Reject unknown fields on dataset update requests.
 		for field := range providedFields {
 			if !updateDatasetAllowedFields[field] {
 				common.RespondError(c, common.CodeArgumentError, fmt.Sprintf("Extra inputs are not permitted: %s", field))
@@ -600,8 +612,7 @@ func (h *DatasetsHandler) ListIngestionLogs(c *gin.Context) {
 	createDateTo := c.Query("create_date_to")
 	logType := c.DefaultQuery("log_type", "dataset")
 	keywords := c.Query("keywords")
-	// Exact per-document filter for the file-log list. Python's endpoint has no
-	// equivalent; the frontend only sends it on the Go backend.
+	// Exact per-document filter for the file-log list.
 	documentID := c.Query("document_id")
 
 	result, code, err := h.datasetsService.ListIngestionLogs(ctx, datasetID, page, pageSize, terms, operationStatus, createDateFrom, createDateTo, logType, keywords, documentID)
@@ -1206,10 +1217,6 @@ func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
 	if req.KNNNumCandidates == nil {
 		defaultNumCandidates := 2048
 		req.KNNNumCandidates = &defaultNumCandidates
-	}
-	if req.UseKG == nil {
-		defaultUseKG := false
-		req.UseKG = &defaultUseKG
 	}
 
 	req.Question = strings.TrimSpace(req.Question)

@@ -58,6 +58,45 @@ func TestRetryWriteRetriesTransientError(t *testing.T) {
 	}
 }
 
+func TestRetryWriteRetriesSQLiteBusyBeyondThreeAttempts(t *testing.T) {
+	attempts := 0
+	err := RetryWrite(context.Background(), func() error {
+		attempts++
+		if attempts <= 8 {
+			return codedError(517) // SQLITE_BUSY_SNAPSHOT
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("RetryWrite() = %v, want nil after SQLite busy retries", err)
+	}
+	if attempts != 9 {
+		t.Fatalf("attempts = %d, want 9 (SQLite busy must not stop at %d attempts)", attempts, writeRetryAttempts)
+	}
+}
+
+func TestRetryWriteSQLiteBusyGivesUpAfterWindow(t *testing.T) {
+	origWindow := sqliteBusyRetryWindow
+	sqliteBusyRetryWindow = 300 * time.Millisecond
+	defer func() { sqliteBusyRetryWindow = origWindow }()
+
+	attempts := 0
+	started := time.Now()
+	err := RetryWrite(context.Background(), func() error {
+		attempts++
+		return codedError(5)
+	})
+	if err == nil {
+		t.Fatal("RetryWrite() = nil, want the last SQLITE_BUSY")
+	}
+	if attempts < 2 {
+		t.Fatalf("attempts = %d, want at least 2 within the busy window", attempts)
+	}
+	if elapsed := time.Since(started); elapsed > 3*time.Second {
+		t.Fatalf("elapsed = %v, want it bounded near the 300ms busy window", elapsed)
+	}
+}
+
 func TestRetryWriteStopsOnPermanentError(t *testing.T) {
 	attempts := 0
 	err := RetryWrite(context.Background(), func() error {
@@ -126,7 +165,12 @@ func TestIsRetryableWriteError(t *testing.T) {
 		{"connection refused", syscall.ECONNREFUSED, true},
 		{"sqlite busy", codedError(5), true},
 		{"sqlite locked", codedError(6), true},
+		{"sqlite busy recovery extended", codedError(261), true},
+		{"sqlite busy snapshot extended", codedError(517), true},
+		{"sqlite locked shared cache extended", codedError(262), true},
+		{"sqlite busy timeout extended", codedError(773), true},
 		{"sqlite constraint", codedError(19), false},
+		{"sqlite foreign key extended", codedError(787), false},
 		{"plain", errors.New("boom"), false},
 		{"nil", nil, false},
 	}

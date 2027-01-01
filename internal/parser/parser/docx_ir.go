@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 // Package parser: this file holds the pure-Go office_oxide IR data
@@ -61,12 +61,18 @@ type docxIRElement struct {
 	Type    string           `json:"type"`    // "paragraph", "heading", "table", "image", "list", "text_box", ...
 	Level   int              `json:"level"`   // heading level (1-6) or list nesting level
 	Style   string           `json:"style"`   // Word style name (e.g. "Normal", "Heading 1")
+	Caption string           `json:"-"`       // table title, set by nameTables
 	Content json.RawMessage  `json:"content"` // rich text runs or block-level content; decoded per type
 	Text    string           `json:"text"`    // payload of a bare "text" block; not part of the current IR schema
 	Data    []byte           `json:"data"`    // raw image bytes (for "image" type)
 	Rows    []docxIRRow      `json:"rows"`    // table rows
 	Ordered bool             `json:"ordered"` // true=numbered list, false=bullet list (for "list" type)
 	Items   []docxIRListItem `json:"items"`   // list items (for "list" type)
+	ID      json.RawMessage  `json:"id"`      // number of a "footnote" or "endnote"
+	Marker  string           `json:"marker"`  // mark of a note, or "Comment (author)"
+
+	// Notes follow the text of a title or label. Set by inlineNotes.
+	Notes string `json:"inline_notes"`
 }
 
 // contentRuns decodes Content as flat text runs (paragraph/heading type).
@@ -105,11 +111,12 @@ type docxIRList struct {
 }
 
 type docxIRRun struct {
-	Type      string          `json:"type"` // "text", "line_break", "image"
+	Type      string          `json:"type"` // "text", "line_break", "image", "footnote_ref", "endnote_ref"
 	Text      string          `json:"text"`
 	Hyperlink string          `json:"hyperlink"`
 	Data      []byte          `json:"data"`    // raw image bytes for inline image runs
 	Content   []docxIRElement `json:"content"` // nested elements (used in table cells)
+	NoteID    json.RawMessage `json:"note_id"` // number of the note a reference points to
 }
 
 type docxIRRow struct {
@@ -203,7 +210,12 @@ func officeIRTableData(el docxIRElement, caption string) *entity.TableData {
 		rows = append(rows, cells)
 		headerFlags = append(headerFlags, row.IsHeader)
 	}
-	return tableutil.BuildTableData(rows, headerFlags, strings.TrimSpace(caption))
+	caption = strings.TrimSpace(caption)
+	td, err := tableutil.BuildTableData(rows, headerFlags, caption)
+	if err != nil {
+		return tableutil.BuildUnexpandedTableData(rows, headerFlags, caption)
+	}
+	return td
 }
 
 type docxTableImage struct {
@@ -272,6 +284,9 @@ func forEachDOCXTableImage(el docxIRElement, visit func(docxTableImage) bool) bo
 // Numbered figures and rows of panel labels are common in Word documents
 // whose authors left the caption paragraph in the Normal style.
 var docxFigureLabel = regexp.MustCompile(`(?i)^(?:图\s*[0-9一二三四五六七八九十]+|fig(?:ure)?\.?\s*[0-9]+)(?:[.：:、\s-]|$)`)
+
+// docxTableLabel matches "Table 1", "Tabelle 2", "Tab. 3", "TABLE IV" or "表1".
+var docxTableLabel = regexp.MustCompile(`(?i)^(?:表|tab\pL*\.?)\s*(?:[0-9一二三四五六七八九十]|[ivx]+\b)`)
 
 const docxPanelLabel = `第[一二三四五六七八九十百零〇两0-9]+\p{Han}`
 
@@ -492,10 +507,9 @@ func pushDOCXHeading(stack []docxHeading, level int, text string) []docxHeading 
 	return append(stack, docxHeading{level: level, text: text})
 }
 
-// docxHeadingLocationCaption renders the heading outline as a table
-// location caption, mirroring Python's Docx.__get_nearest_title, which
-// injected "<caption>Table Location: {hierarchy}</caption>" into the table
-// HTML. It returns "" when the table sits under no heading.
+// docxHeadingLocationCaption renders the heading outline as a
+// "Table Location: {hierarchy}" table caption. It returns "" when the
+// table sits under no heading.
 func docxHeadingLocationCaption(headings []docxHeading) string {
 	if len(headings) == 0 {
 		return ""
@@ -512,6 +526,60 @@ func buildDOCXJSONSections(irJSON string, sink *officeMediaSink) []map[string]an
 	return buildDOCXJSONSectionsCore(irJSON, sink, docxSectionOptions{})
 }
 
+// nameTables moves the last Caption-styled paragraph above a table that no
+// picture has to the table, as its title. All other captions stay text.
+func (ir docxIRDocument) nameTables() {
+	var body []*docxIRElement
+	for _, section := range ir.Sections {
+		for i := range section.Elements {
+			body = append(body, &section.Elements[i])
+		}
+	}
+	var title *docxIRElement
+	for i, el := range body {
+		if len(el.Rows) > 0 && title != nil {
+			el.Caption = strings.TrimSpace(docxElementText(*title, " "))
+			*title = docxIRElement{}
+			title = nil
+		}
+		if docxCaptionWithoutPicture(body, i) {
+			title = el
+		}
+	}
+}
+
+// docxCaptionWithoutPicture reports whether body[i] is a caption that no picture
+// has. A picture's caption starts with "Figure 1" or stands next to it. Right
+// below a picture, "Table 1" still belongs to a table further down.
+func docxCaptionWithoutPicture(body []*docxIRElement, i int) bool {
+	if !strings.EqualFold(strings.TrimSpace(body[i].Style), "Caption") || body[i].hasPicture() {
+		return false
+	}
+	text := strings.Join(strings.Fields(docxElementText(*body[i], " ")), " ")
+	if text == "" || docxFigureLabel.MatchString(text) || docxNextToPicture(body, i, 1) {
+		return false
+	}
+	return docxTableLabel.MatchString(text) || !docxNextToPicture(body, i, -1)
+}
+
+// docxNextToPicture looks at the element above (-1) or below (1) body[i], past
+// blank paragraphs.
+func docxNextToPicture(body []*docxIRElement, i, step int) bool {
+	for i += step; i >= 0 && i < len(body); i += step {
+		if body[i].Type != "table" && body[i].hasPicture() {
+			return true
+		}
+		if body[i].Type != "paragraph" || strings.TrimSpace(docxElementText(*body[i], "")) != "" {
+			return false
+		}
+	}
+	return false
+}
+
+func (e docxIRElement) hasPicture() bool {
+	return !forEachDOCXIRImage([]docxIRElement{e}, func([]byte) bool { return false })
+}
+
 type docxSectionOptions struct {
 	includeHeaderFooter bool
 	removeTOC           bool
@@ -526,6 +594,7 @@ func buildDOCXJSONSectionsCore(irJSON string, sink *officeMediaSink, options doc
 	if err := json.Unmarshal([]byte(irJSON), &ir); err != nil {
 		return nil
 	}
+	ir.inlineNotes()
 	var tocFieldEntries map[docxTOCEntryKey]int
 	if options.removeTOC {
 		tocFieldEntries = ir.unambiguousTOCFieldEntries(options.docxData)
@@ -536,9 +605,9 @@ func buildDOCXJSONSectionsCore(irJSON string, sink *officeMediaSink, options doc
 	if useTOCFallback {
 		outlines = ir.outlines()
 	}
+	ir.nameTables()
 	var sections []map[string]any
 	tableSequence := 0
-	var pendingCaption string
 	var headings []docxHeading
 	var emitElements func([]docxIRElement, bool)
 	emitElements = func(elements []docxIRElement, topLevel bool) {
@@ -565,14 +634,6 @@ func buildDOCXJSONSectionsCore(irJSON string, sink *officeMediaSink, options doc
 					}
 					headings = pushDOCXHeading(headings, level, docxElementText(el, "\n"))
 				}
-				// A "Caption"-styled paragraph (office_oxide 0.1.16 exposes the
-				// Word style name via the IR "style" field, yfedoseev/office_oxide#455)
-				// is attached to the next table as its caption and is not emitted as a
-				// standalone text section. It is consumed by the next top-level table.
-				if topLevel && strings.EqualFold(strings.TrimSpace(el.Style), "Caption") {
-					pendingCaption = strings.TrimSpace(docxElementText(el, " "))
-					continue
-				}
 				sections = appendDOCXParagraphSections(sections, el, el.Type == "heading", sink)
 
 			case "image":
@@ -583,12 +644,10 @@ func buildDOCXJSONSectionsCore(irJSON string, sink *officeMediaSink, options doc
 				if len(el.Rows) == 0 {
 					continue
 				}
-				// A "Caption"-styled paragraph that preceded this table (office_oxide#455)
-				// overrides the synthesized heading-location caption.
-				caption := docxHeadingLocationCaption(headings)
-				if topLevel && pendingCaption != "" {
-					caption = pendingCaption
-					pendingCaption = ""
+				// The table's own caption overrides the heading location.
+				caption := el.Caption
+				if caption == "" {
+					caption = docxHeadingLocationCaption(headings)
 				}
 				sections = appendOfficeTableSections(sections, el, caption, fmt.Sprintf("docx-table-%d", tableSequence), sink)
 
@@ -640,20 +699,11 @@ func buildDOCXJSONSectionsCore(irJSON string, sink *officeMediaSink, options doc
 		}
 	}
 
-	// An orphan Caption-styled paragraph (no following table) is emitted as a
-	// normal text section so it is never silently dropped.
-	if pendingCaption != "" {
-		sections = append(sections, map[string]any{
-			"text":         pendingCaption,
-			"image":        nil,
-			"doc_type_kwd": "text",
-		})
-	}
 	if useTOCFallback && bodyStart < len(sections) {
 		filterBodyTOC(len(sections))
 	}
 
-	return sections
+	return placeDOCXNotes(sections)
 }
 
 // appendOfficeTableSections emits a table and its embedded images together.
@@ -732,6 +782,9 @@ func appendDOCXParagraphSections(sections []map[string]any, el docxIRElement, he
 		}
 	}
 	flushText()
+	if n := len(sections); n > 0 && el.Notes != "" {
+		sections[n-1][docxNotesKey] = el.Notes
+	}
 	return sections
 }
 

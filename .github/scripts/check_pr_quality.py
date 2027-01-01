@@ -3,18 +3,17 @@
 
 The author describes the concrete problem in their own words, concisely.
 Bloated descriptions, pasted log/stack dumps, repeated boilerplate, and a
-`Summary` left at its template placeholder are rejected.
-
-Reads the payload from `GITHUB_EVENT_PATH`, writes `quality` = valid/invalid and
-`problems` to `GITHUB_OUTPUT`. Exits non-zero when the description is below the
-bar. Stdlib only.
+`Summary` left at its template placeholder are rejected. Bug-fix PRs (`fix`
+titles) must also explain the root cause in `Current state` and support it with
+concrete evidence.
 """
 
 import json
 import os
 import re
 import sys
-import uuid
+
+from check_pr_title import title_type
 
 MAX_BODY_CHARS = 8000
 MIN_SUMMARY_CHARS = 30
@@ -23,6 +22,20 @@ MAX_TOTAL_CODE_LINES = 120
 MAX_LINE_CHARS = 2000
 MIN_REPEAT_LINE_CHARS = 40
 MAX_LINE_REPEATS = 4
+MIN_CURRENT_STATE_CHARS = 40
+
+CONCRETE_EVIDENCE_RE = re.compile(
+    r"""(?x)
+    [\w./-]+\.[A-Za-z0-9]+:\d+     # path/file.ext:line
+    |\#L\d+                        # GitHub line anchor
+    |https?://\S+                  # link
+    |`[^`\n]+`                     # inline code: symbol, test name or command
+    |^[ \t]*```                    # fenced block
+    |\bTest[A-Z]\w*                # Go test name
+    |\b[0-9a-f]{7,40}\b            # commit sha
+    """,
+    re.MULTILINE,
+)
 
 
 def strip_html_comments(text):
@@ -70,16 +83,46 @@ def repeated_lines(text):
     return [line for line, n in counts.items() if n >= MAX_LINE_REPEATS]
 
 
-def summary_text(body):
-    """Content of the `Summary` section, with template comments removed."""
+def section_text(body, heading):
+    """Content of a heading section, with template comments removed."""
     visible = strip_html_comments(body)
-    match = re.search(r"(?ms)^#{2,6}\s+Summary\s*$(.*?)(?=^#{2,6}\s|\Z)", visible)
+    match = re.search(
+        rf"(?ms)^#{{2,6}}\s+{re.escape(heading)}\b[^\n]*$(.*?)(?=^#{{2,6}}\s|\Z)",
+        visible,
+    )
     if not match:
         return ""
     return match.group(1).strip()
 
 
-def validate_body(body):
+def summary_text(body):
+    """Content of the `Summary` section, with template comments removed."""
+    return section_text(body, "Summary")
+
+
+def has_concrete_evidence(text):
+    cleaned = re.sub(r"`(?:\.\.\.|<[^>]*>|file:line)`", "", text)
+    return bool(CONCRETE_EVIDENCE_RE.search(cleaned))
+
+
+def is_bugfix_title(title):
+    return title_type((title or "").strip()) == "fix"
+
+
+def validate_bugfix_context(body):
+    """Validate the root-cause explanation required for bug-fix PRs."""
+    section = section_text(body, "Current state")
+    if not section:
+        return [("bug-fix PRs must fill the `Current state` section with the root cause - describing its symptoms or triggering conditions is not enough")]
+    problems = []
+    if len(section) < MIN_CURRENT_STATE_CHARS:
+        problems.append("the `Current state` section is too short - identify the underlying cause (the faulty logic or state, not just the symptom) in at least a sentence")
+    if not has_concrete_evidence(section):
+        problems.append("the `Current state` section must cite concrete evidence for the root cause (a `file:line`, failing test, trace or log line, debugger output, or introducing commit)")
+    return problems
+
+
+def validate_body(body, title=""):
     """Return a list of human-readable problems (empty when the body is fine)."""
     problems = []
     plain = strip_html_comments(body).strip()
@@ -88,6 +131,8 @@ def validate_body(body):
 
     if len(summary_text(body)) < MIN_SUMMARY_CHARS:
         problems.append("the `Summary` section has no real content - state the root cause or the user-visible problem and why this fix is correct, in at least a sentence or two")
+    if is_bugfix_title(title):
+        problems.extend(validate_bugfix_context(body))
     if len(body) > MAX_BODY_CHARS:
         problems.append(f"the description is {len(body)} characters (limit {MAX_BODY_CHARS}) - long generated essays are not reviewable; keep only what a human needs to understand the change")
 
@@ -106,15 +151,6 @@ def validate_body(body):
     return problems
 
 
-def write_output(name, value):
-    path = os.environ.get("GITHUB_OUTPUT")
-    if not path:
-        return
-    delimiter = f"ghadelimiter_{uuid.uuid4().hex}"
-    with open(path, "a", encoding="utf-8") as output:
-        output.write(f"{name}<<{delimiter}\n{value}\n{delimiter}\n")
-
-
 def workflow_error(message):
     escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
     print(f"::error::{escaped}")
@@ -130,13 +166,10 @@ def main():
     pull_request = event["pull_request"]
     if pull_request.get("draft"):
         print("draft PR; skipping the quality check")
-        write_output("quality", "valid")
         return 0
 
-    problems = validate_body(pull_request.get("body") or "")
-    write_output("quality", "invalid" if problems else "valid")
+    problems = validate_body(pull_request.get("body") or "", pull_request.get("title") or "")
     if problems:
-        write_output("problems", "\n".join("- " + p for p in problems))
         workflow_error("PR description below the writing bar: " + "; ".join(problems))
         return 1
     return 0

@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { AgentQuery } from '@/constants/agent';
 import { IS_DESKTOP_BUILD } from '@/constants/build-target';
 import { AgentListItemType } from '@/interfaces/database/agent';
@@ -71,20 +87,24 @@ export const NavItems: NavItem[] = [
     icon: LucideLayoutGrid,
     activeAliases: [Routes.Chat, Routes.Searches, Routes.Search],
   },
-  {
-    key: NavItemKey.Studio,
-    path: Routes.Agents,
-    search: `?${AgentQuery.CanvasCategory}=${AgentListItemType.CompilationTemplateGroup}`,
-    labelKey: 'sidebar.studio',
-    icon: LucideSparkles,
-    activeAliases: [
-      Routes.AgentTemplates,
-      Routes.Agent,
-      Routes.Pipeline,
-      Routes.AgentLogPage,
-      Routes.CompilationTemplatesEditNext,
-    ],
-  },
+  ...(IS_DESKTOP_BUILD
+    ? []
+    : [
+        {
+          key: NavItemKey.Studio,
+          path: Routes.Agents,
+          search: `?${AgentQuery.CanvasCategory}=${AgentListItemType.CompilationTemplateGroup}`,
+          labelKey: 'sidebar.studio',
+          icon: LucideSparkles,
+          activeAliases: [
+            Routes.AgentTemplates,
+            Routes.Agent,
+            Routes.Pipeline,
+            Routes.AgentLogPage,
+            Routes.CompilationTemplatesEditNext,
+          ],
+        },
+      ]),
   ...(IS_DESKTOP_BUILD
     ? []
     : [
@@ -149,6 +169,32 @@ export const IntegrationsNavItem = {
   labelKey: 'sidebar.integrations',
   icon: LucidePlug,
 };
+
+// Runtime guards complement the build-time IS_DESKTOP_BUILD branches above:
+// they are no-ops when isDesktop is false (server UI unchanged) and filter out
+// the same server-only items when a desktop backend is connected at runtime.
+export function filterNavItemsForDesktop(
+  items: NavItem[],
+  isDesktop: boolean,
+): NavItem[] {
+  if (!isDesktop) return items;
+  return items.filter(
+    (item) =>
+      item.key !== NavItemKey.Studio &&
+      item.key !== NavItemKey.Library &&
+      item.key !== NavItemKey.Team,
+  );
+}
+
+export function filterIntegrationChildrenForDesktop(
+  items: IntegrationChild[],
+  isDesktop: boolean,
+): IntegrationChild[] {
+  if (!isDesktop) return items;
+  return items.filter(
+    (item) => item.key !== 'data-source' && item.key !== 'chat-channel',
+  );
+}
 
 // Page-level pill tabs rendered above the list pages of a sidebar group.
 export interface PageTabGroup {

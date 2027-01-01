@@ -1,3 +1,24 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+import dayjs from 'dayjs';
+import relativeTime from 'dayjs/plugin/relativeTime';
+
+dayjs.extend(relativeTime);
+
 const NativeDate = globalThis.Date;
 const ClientOffsetMilliseconds = 6 * 60 * 60 * 1000;
 
@@ -48,6 +69,7 @@ globalThis.Date = ClientTimezoneDate as unknown as DateConstructor;
 const {
   formatDate,
   formatPureDate,
+  formatRelativeTime,
   formatSecondsToHumanReadable,
   formatStandardDate,
   formatTime,
@@ -109,5 +131,30 @@ describe('formatSecondsToHumanReadable', () => {
   test('returns "0s" for negative or non-numeric input', () => {
     expect(formatSecondsToHumanReadable(-5)).toBe('0s');
     expect(formatSecondsToHumanReadable(NaN)).toBe('0s');
+  });
+});
+
+describe('formatRelativeTime', () => {
+  it('returns an empty string for missing timestamps', () => {
+    expect(formatRelativeTime(undefined)).toBe('');
+  });
+
+  it('formats timestamps within 30 days as relative time', () => {
+    expect(formatRelativeTime(dayjs().subtract(22, 'minute').valueOf())).toBe(
+      '22 minutes ago',
+    );
+    expect(formatRelativeTime(dayjs().subtract(5, 'hour').valueOf())).toBe(
+      '5 hours ago',
+    );
+    expect(formatRelativeTime(dayjs().subtract(29, 'day').valueOf())).toBe(
+      'a month ago',
+    );
+  });
+
+  it('formats timestamps beyond 30 days as a concrete date', () => {
+    const oldDate = dayjs().subtract(31, 'day');
+    expect(formatRelativeTime(oldDate.valueOf())).toBe(
+      oldDate.format('YYYY-MM-DD'),
+    );
   });
 });

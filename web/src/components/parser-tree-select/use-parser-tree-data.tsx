@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { useFetchBuiltinPipelines } from '@/hooks/use-agent-request';
 import { useFetchPipelineVersionCatalog } from '@/hooks/use-pipeline-version-request';
 import {
@@ -96,6 +112,7 @@ export function useParserTreeData({
             item.id,
             version.id,
           ),
+          disabled: version.disabled,
           // The alias joins the plain-text title so TreeSelect search
           // matches it; `label` renders it as secondary text instead.
           title: version.alias
@@ -109,7 +126,20 @@ export function useParserTreeData({
           data: version.alias
             ? { title: version.name, alias: version.alias }
             : undefined,
-          label: (
+          // Disabled rows use pointer-events-none in TreeSelect, so surface
+          // the reason inline instead of relying on a hover tooltip.
+          label: version.disabled ? (
+            <span className="flex min-w-0 items-center gap-1.5">
+              <PipelineVersionLabel
+                title={version.name}
+                alias={version.alias}
+                aliasClassName="max-w-40"
+              />
+              <span className="shrink-0 text-xs text-state-warning">
+                {t('flow.version.multipleExtractorsVersionHint')}
+              </span>
+            </span>
+          ) : (
             <PipelineVersionLabel
               title={version.name}
               alias={version.alias}

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package utility
 
 import (
@@ -26,6 +42,16 @@ import (
 // Surviving ranges are sorted by `from` then merged when overlapping or
 // adjacent (next.from <= cur.to + 1).
 func NormalizePDFPages(raw any) ([][]int, error) {
+	return normalizePDFPages(raw, false)
+}
+
+// NormalizeLegacyPDFPages applies the page range rules after clamping any
+// nonpositive integer start to 1 for stored parser configs.
+func NormalizeLegacyPDFPages(raw any) ([][]int, error) {
+	return normalizePDFPages(raw, true)
+}
+
+func normalizePDFPages(raw any, clampStart bool) ([][]int, error) {
 	list, ok := raw.([]any)
 	if !ok {
 		// nil raw (no key / JSON null) is "no value"; a non-list raw is a type
@@ -60,7 +86,10 @@ func NormalizePDFPages(raw any) ([][]int, error) {
 			return nil, fmt.Errorf("invalid page range [%v,%v]: to must be an integer", pair[0], pair[1])
 		}
 		if from < 1 {
-			return nil, fmt.Errorf("invalid page range [%d,%d]: from must be >= 1", from, to)
+			if !clampStart {
+				return nil, fmt.Errorf("invalid page range [%d,%d]: from must be >= 1", from, to)
+			}
+			from = 1
 		}
 		if from > to {
 			return nil, fmt.Errorf("invalid page range [%d,%d]: from must be <= to", from, to)

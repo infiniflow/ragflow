@@ -1,5 +1,3 @@
-//go:build !desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build !desktop
 
 // Gap A — `GET /api/v1/agents/download`.
 //
@@ -60,11 +60,10 @@ func (h *AgentHandler) DownloadAgentFile(c *gin.Context) {
 	}
 
 	// Sanitize the Content-Disposition value to prevent header
-	// injection (security review H2). The Go net/http layer rejects
-	// CR/LF in header values, but we sanitize at the source so we
-	// don't rely on the implicit defense. `filepath.Base` strips any
-	// path elements; url.PathEscape produces an RFC 5987 filename*=
-	// value.
+	// injection. The Go net/http layer rejects CR/LF in header values,
+	// but we sanitize at the source so we don't rely on the implicit
+	// defense. `filepath.Base` strips any path elements;
+	// url.PathEscape produces an RFC 5987 filename*= value.
 	safe := filepath.Base(fileID)
 	if safe == "" || safe == "." || safe == "/" || strings.ContainsAny(safe, "\r\n\"") {
 		common.RespondError(c, common.CodeArgumentError, "invalid file id.")

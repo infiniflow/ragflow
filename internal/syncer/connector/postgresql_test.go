@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -209,7 +209,7 @@ func TestPostgreSQLConnectorOpenSyncAllTables(t *testing.T) {
 			ids = append(ids, doc.SourceID)
 		}
 	}
-	if len(ids) != 2 || ids[0] != "postgresql:mydb:2" || ids[1] != "postgresql:mydb:1" {
+	if len(ids) != 2 || ids[0] != "postgresql-table:mydb:orders:2" || ids[1] != "postgresql-table:mydb:products:1" {
 		t.Fatalf("source ids = %v", ids)
 	}
 }
@@ -318,9 +318,7 @@ func TestPostgreSQLConnectorOpenSyncMixedCaseTable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NextBatch failed: %v", err)
 	}
-	if len(batch.Documents) != 1 || batch.Documents[0].SourceID != "postgresql:mydb:1" {
-		t.Fatalf("documents = %+v", batch.Documents)
-	}
+	assertSyncBatchSourceIDs(t, batch, "postgresql-table:mydb:MixedCase:1")
 }
 
 // TestPostgreSQLConnectorValidate verifies the probe and dialect-specific error message.
@@ -536,7 +534,7 @@ func TestPostgreSQLConnectorOpenSyncResumeMultiTable(t *testing.T) {
 		)
 	})
 
-	anchor := "postgresql:mydb:1"
+	anchor := "postgresql-table:mydb:products:1"
 	session, err := connector.OpenSync(t.Context(), SyncRequest{
 		FromBeginning: true,
 		Resume:        &SyncCheckpoint{Cursor: encodeRDBMSCursor("products", "id", anchor), SourceID: anchor},
@@ -544,16 +542,7 @@ func TestPostgreSQLConnectorOpenSyncResumeMultiTable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenSync failed: %v", err)
 	}
-	batch, err := session.NextBatch(context.Background())
-	if err != nil {
-		t.Fatalf("NextBatch failed: %v", err)
-	}
-	if len(batch.Documents) != 1 || batch.Documents[0].SourceID != "postgresql:mydb:3" {
-		t.Fatalf("documents = %+v", batch.Documents)
-	}
-	if _, err = session.NextBatch(context.Background()); !errors.Is(err, io.EOF) {
-		t.Fatalf("NextBatch EOF = %v", err)
-	}
+	assertSyncBatchThenEOF(t, session, "postgresql-table:mydb:products:3")
 }
 
 // TestPostgreSQLConnectorOpenSyncResumeAnchorMissing verifies an anchor that
@@ -748,9 +737,7 @@ func TestPostgreSQLConnectorOpenSyncCheckpointQueryName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NextBatch failed: %v", err)
 	}
-	if len(batch.Documents) != 1 || batch.Documents[0].SourceID != "postgresql:mydb:1" {
-		t.Fatalf("documents = %+v", batch.Documents)
-	}
+	assertSyncBatchSourceIDs(t, batch, "postgresql-table:mydb:orders:1")
 	if batch.Checkpoint == nil {
 		t.Fatalf("checkpoint is nil, want resume checkpoint")
 	}

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package file
 
 import (
@@ -49,21 +65,6 @@ func (s *FileService) UploadFile(ctx context.Context, parentID string, files []*
 	}
 	if err := checkFileAccess(ctx, parentFolder, permission.OperationCreate); err != nil {
 		return nil, err
-	}
-
-	maxFileNumPerUser := common.GetEnv(common.EnvMaxFileNumPerUser)
-	if maxFileNumPerUser != "" {
-		var maxNum int64
-		if _, err = fmt.Sscanf(maxFileNumPerUser, "%d", &maxNum); err == nil && maxNum > 0 {
-			var docCount int64
-			docCount, err = s.GetDocCount(ctx, tenantID)
-			if err != nil {
-				return nil, fmt.Errorf("failed to get document count: %w", err)
-			}
-			if docCount >= maxNum {
-				return nil, fmt.Errorf("exceed the maximum file number of a free user")
-			}
-		}
 	}
 
 	storageImpl := storage.GetStorageFactory().GetStorage()
@@ -184,9 +185,9 @@ func readDeploymentUploadData(r io.Reader, maxBytes int64) ([]byte, error) {
 	return data, nil
 }
 
-// UploadInfos mirrors Python's upload_info file branch: store raw bytes in the
-// per-user downloads bucket and return lightweight upload descriptors instead
-// of creating full File rows in the file-management tree.
+// UploadInfos stores raw uploaded file bytes in the per-user downloads bucket
+// and returns lightweight upload descriptors instead of creating full File rows
+// in the file-management tree.
 func (s *FileService) UploadInfos(ctx context.Context, files []*multipart.FileHeader) ([]map[string]interface{}, error) {
 	storageImpl := storage.GetStorageFactory().GetStorage()
 	if storageImpl == nil {
@@ -196,7 +197,7 @@ func (s *FileService) UploadInfos(ctx context.Context, files []*multipart.FileHe
 	results := make([]map[string]interface{}, 0, len(files))
 	for _, fileHeader := range files {
 		filename := fileHeader.Filename
-		if err := s.checkUploadInfoHealth(ctx, filename); err != nil {
+		if err := s.checkUploadInfoHealth(filename); err != nil {
 			return nil, err
 		}
 		src, err := fileHeader.Open()
@@ -250,8 +251,8 @@ func (s *FileService) parseFilePath(filename string) []string {
 	return result
 }
 
-// toUploadInfoResponse converts a newly-uploaded file record to the shape
-// Python's upload_info endpoint returns.
+// toUploadInfoResponse converts a newly-uploaded file record to the
+// upload_info endpoint response shape.
 func (s *FileService) toUploadInfoResponse(file *entity.File, mimeType string) map[string]interface{} {
 	ext := ""
 	if idx := strings.LastIndex(file.Name, "."); idx >= 0 {
@@ -269,24 +270,9 @@ func (s *FileService) toUploadInfoResponse(file *entity.File, mimeType string) m
 	}
 }
 
-func (s *FileService) checkUploadInfoHealth(ctx context.Context, filename string) error {
-	userID := permission.UserIDFromContext(ctx)
+func (s *FileService) checkUploadInfoHealth(filename string) error {
 	if filename == "" {
 		return fmt.Errorf("No file selected!")
-	}
-	maxFileNumPerUser := common.GetEnv(common.EnvMaxFileNumPerUser)
-	if maxFileNumPerUser != "" {
-		var maxNum int64
-		if _, err := fmt.Sscanf(maxFileNumPerUser, "%d", &maxNum); err == nil && maxNum > 0 {
-			var docCount int64
-			docCount, err = dao.NewDocumentDAO().CountByUserID(ctx, dao.DB, userID)
-			if err != nil {
-				return fmt.Errorf("failed to get document count: %w", err)
-			}
-			if docCount >= maxNum {
-				return fmt.Errorf("exceed the maximum file number of a free user")
-			}
-		}
 	}
 	if err := validateUploadInfoFilename(filename); err != nil {
 		return err

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package service
 
 import (
@@ -73,6 +89,44 @@ func PublishSyncerTasks(taskIDs []string) {
 		}
 		if err := publisher.PublishSyncerTask(taskID); err != nil {
 			common.Warn("syncer task publish failed: " + taskID + ": " + err.Error())
+		}
+	}
+}
+
+// SyncerTaskWakeupPublisher publishes a syncer task message that JetStream will
+// not deduplicate against an earlier publish of the same task ID.
+type SyncerTaskWakeupPublisher interface {
+	PublishSyncerTaskWakeup(taskID string) error
+}
+
+// WakeupSyncerTasks delivers an immediate, non-deduplicated wake-up for existing
+// scheduled tasks. A manual scan reuses an existing SCHEDULED row; publishing it
+// with WithMsgID(taskID) inside JetStream's deduplication window is silently
+// dropped, leaving a task in retry backoff asleep until its timer fires. When
+// the engine has no dedicated wakeup method, fall back to PublishSyncerTask.
+func WakeupSyncerTasks(taskIDs []string) {
+	if len(taskIDs) == 0 {
+		return
+	}
+	mq := engine.GetMessageQueueEngine()
+	wakeup, hasWakeup := mq.(SyncerTaskWakeupPublisher)
+	publisher, hasPublish := mq.(SyncerTaskPublisher)
+	if !hasWakeup && !hasPublish {
+		common.Warn("syncer task publisher is not configured")
+		return
+	}
+	for _, taskID := range taskIDs {
+		if taskID == "" {
+			continue
+		}
+		var err error
+		if hasWakeup {
+			err = wakeup.PublishSyncerTaskWakeup(taskID)
+		} else {
+			err = publisher.PublishSyncerTask(taskID)
+		}
+		if err != nil {
+			common.Warn("syncer task wakeup failed: " + taskID + ": " + err.Error())
 		}
 	}
 }

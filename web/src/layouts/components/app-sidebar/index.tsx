@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { SidebarHeader } from '@/components/sidebar-header';
 import { Button } from '@/components/ui/button';
 import { Separator } from '@/components/ui/separator';
@@ -5,6 +21,7 @@ import { EnterpriseSidebarTenantSwitcher } from '@/ee/layouts/components/header-
 import { OrganizationNavGroup } from '@/ee/layouts/components/app-sidebar/organization-nav-group';
 import { useVisibleNavItems } from '@/ee/hooks/use-visible-nav-items';
 import { useAgentSidebarCollapse } from '@/hooks/use-agent-sidebar-collapse';
+import { useIsDesktopRuntime } from '@/hooks/use-is-desktop';
 import { useChatSidebarCollapse } from '@/hooks/use-chat-sidebar-collapse';
 import { useCompilationTemplateSidebarCollapse } from '@/hooks/use-compilation-template-sidebar-collapse';
 import { useDatasetSidebarCollapse } from '@/hooks/use-dataset-sidebar-collapse';
@@ -14,10 +31,16 @@ import { useSearchSidebarCollapse } from '@/hooks/use-search-sidebar-collapse';
 import { cn } from '@/lib/utils';
 import { Routes } from '@/routes';
 import { LucidePanelLeftOpen } from 'lucide-react';
+import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useLocation } from 'react-router';
 import { IntegrationsNavGroup, NavItemLink } from './nav-item';
-import { matchesPath, NavItemKey, NavItems } from './navigation';
+import {
+  filterNavItemsForDesktop,
+  matchesPath,
+  NavItemKey,
+  NavItems,
+} from './navigation';
 import { useSidebarCollapse } from './use-sidebar-collapse';
 import { UserFooter } from './user-footer';
 
@@ -53,7 +76,12 @@ function AppSidebarContent() {
     toggleCollapsed: toggleMemorySidebar,
   } = useMemorySidebarCollapse();
   const { pathname } = useLocation();
-  const visibleNavItems = useVisibleNavItems(NavItems);
+  const isDesktop = useIsDesktopRuntime();
+  const navSourceItems = useMemo(
+    () => filterNavItemsForDesktop(NavItems, isDesktop),
+    [isDesktop],
+  );
+  const visibleNavItems = useVisibleNavItems(navSourceItems);
   const primaryNavItems = visibleNavItems.filter(
     (item) => item.key !== NavItemKey.Team,
   );
@@ -106,7 +134,7 @@ function AppSidebarContent() {
   return (
     <aside
       className={cn(
-        'flex h-full w-16 shrink-0 flex-col overflow-hidden bg-bg-base transition-[width] duration-300 ease-in-out',
+        'flex h-full w-16 shrink-0 flex-col overflow-hidden bg-transparent transition-[width] duration-300 ease-in-out',
         !collapsed && 'md:w-60',
         collapsed && activeSecondarySidebar && 'border-r border-border-button',
       )}

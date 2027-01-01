@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package agentic_rag
 
@@ -200,10 +201,7 @@ func (m *MetadataSearchTool) invokableRun(ctx context.Context, argumentsInJSON s
 			fmt.Sprintf("Invalid metadata condition: %v.", normErr))
 	}
 	filters = common.MetaConditionMaps(normalized)
-	logic := args.Logic
-	if logic != "or" {
-		logic = "and"
-	}
+	logic := common.NormalizeMetaLogic(args.Logic)
 	docIDs, ok := filterDocIDsByMetaPushdown(ctx, svc, kbIDs, filters, logic, fieldTypes)
 	if !ok {
 		var metas common.MetaData

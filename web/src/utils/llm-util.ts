@@ -71,7 +71,7 @@ export function getDefaultModelIdByField(
   const modelType = FieldToModelType[modelField];
   const model = defaultModels.find((item) => item.model_type === modelType);
   if (!model?.enable) return '';
-  return model.model_id || buildModelValue(model);
+  return model.model_id || '';
 }
 
 /**

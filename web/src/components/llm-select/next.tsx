@@ -20,13 +20,18 @@ import { useModelValidIds } from '@/hooks/use-llm-request';
 import * as SelectPrimitive from '@radix-ui/react-select';
 import { forwardRef, memo, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { LlmSettingFieldItems } from '../llm-setting-items/next';
+import {
+  defaultLlmSettingFields,
+  LlmSettingFieldItems,
+} from '../llm-setting-items/next';
 import { ModelTypeMap } from '../model-tree-select';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { Select, SelectTrigger, SelectValue } from '../ui/select';
 import { MissingModelLabel } from './llm-label';
 
 export interface NextInnerLLMSelectProps {
+  /** Offer repetition penalty, for callers whose backend forwards it. */
+  showRepetitionPenalty?: boolean;
   id?: string;
   value?: string;
   onInitialValue?: (value: string, option: any) => void;
@@ -50,6 +55,7 @@ const NextInnerLLMSelect = forwardRef<
       triggerTestId,
       optionTestIdPrefix,
       resourceTenantId,
+      showRepetitionPenalty,
     },
     ref,
   ) => {
@@ -113,6 +119,11 @@ const NextInnerLLMSelect = forwardRef<
               modelTypes={modelTypes}
               llmOptionTestIdPrefix={optionTestIdPrefix}
               resourceTenantId={resourceTenantId}
+              showFields={
+                showRepetitionPenalty
+                  ? [...defaultLlmSettingFields, 'repetition_penalty']
+                  : undefined
+              }
             ></LlmSettingFieldItems>
           </PopoverContent>
         </Popover>

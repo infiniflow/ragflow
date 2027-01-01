@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-// Package component — DataOperations (T3, plan §2.11.3 row 16).
+// Package component — DataOperations.
 //
 // DataOperations applies one of seven dict/list transforms to a list
 // of dicts pulled from the canvas state. It is pure: no state writes;
@@ -23,18 +23,14 @@
 // Operations:
 //   - select_keys     : keep only the listed keys per dict
 //   - literal_eval    : walk input_objects; try to parse JSON-like
-//     string leaves (the Go port uses json.Unmarshal
-//     as a stand-in for Python's ast.literal_eval —
-//     tuples/sets are NOT supported, matching the
-//     JSON-shaped LLM output the canvas typically
-//     consumes).
+//     string leaves with json.Unmarshal (tuples/sets are NOT
+//     supported, matching the JSON-shaped LLM output the canvas
+//     typically consumes).
 //   - combine         : merge all input dicts into one
 //   - filter_values   : keep dicts matching all rules
 //   - append_or_update: apply updates [{key, value}] per dict
 //   - remove_keys     : drop the listed keys per dict
 //   - rename_keys     : rename per [{old_key, new_key}] per dict
-//
-// Mirrors agent/component/data_operations.py.
 package component
 
 import (
@@ -441,30 +437,23 @@ func matchRule(state *runtime.CanvasState, obj map[string]any, rule map[string]a
 		return false
 	}
 	op := strings.ToLower(asString(rule["operator"]))
-	if op == "" {
-		op = "equals"
+	switch op {
+	case "", "equals":
+		op = "="
+	case "!=":
+		op = "≠"
 	}
-	target := normValue(rule["value"])
+	target := newOperand(rule["value"])
 	// Try to resolve {{...}} in target via state.
 	if s, ok := rule["value"].(string); ok && strings.Contains(s, "{{") {
 		if resolved, err := runtime.ResolveTemplateOperand(s, state); err == nil {
-			target = resolved
+			target.raw = resolved
+		}
+		if resolved, err := runtime.ResolveTemplateFunc(s, state, shownValue); err == nil {
+			target.shown = resolved
 		}
 	}
-	v := normValue(obj[key])
-	switch op {
-	case "=", "equals":
-		return v == target
-	case "≠", "!=":
-		return v != target
-	case "contains":
-		return strings.Contains(v, target)
-	case "start with":
-		return strings.HasPrefix(v, target)
-	case "end with":
-		return strings.HasSuffix(v, target)
-	}
-	return false
+	return matchFilter(op, newOperand(obj[key]), target)
 }
 
 // asString is a forgiving cast for params that may arrive as int/str.

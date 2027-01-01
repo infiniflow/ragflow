@@ -47,6 +47,10 @@ func (c *recordingClaimer) Ack(context.Context, string, string, []BacklogEntry) 
 
 func (c *recordingClaimer) SetError(context.Context, string, string, string) error { return nil }
 
+func (c *recordingClaimer) FailClaim(context.Context, string, string, string, int, time.Duration) (int, bool, error) {
+	return 0, false, nil
+}
+
 func (c *recordingClaimer) UpdateProgress(context.Context, string, string, float64, string, string) error {
 	return nil
 }
@@ -67,9 +71,9 @@ func (c *recordingClaimer) SubscribeNotify(context.Context) (<-chan string, erro
 
 // TestWithDatasetRewriteLockUnderLeaseTouchesNoClaimer pins the reason a restore
 // passes underLease: with the dataset's lease already held, the clear must take
-// neither the cancel - which would see the restore's own lease as live and clear
-// it - nor the row lock, which would put the engine and object-store I/O inside a
-// transaction.
+// neither cancellation (which would clear the restore's own lease) nor the
+// write fence, which would serialize the restore against a worker that already
+// owns that lease.
 func TestWithDatasetRewriteLockUnderLeaseTouchesNoClaimer(t *testing.T) {
 	claimer := &recordingClaimer{}
 	previous := defaultClaimer

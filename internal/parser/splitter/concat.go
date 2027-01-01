@@ -1,16 +1,18 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package splitter
 
@@ -328,6 +330,44 @@ func isContinuationCaption(c1, c2 string) bool {
 	return false
 }
 
+// trimmableLeadingHeaders returns the number of leading header rows of t1
+// that the continuation grid2 repeats and may therefore be trimmed, or 0 when
+// there is no repeated-header evidence.
+//
+// Only rows explicitly marked as headers may be trimmed from the continuation.
+// An HTML continuation whose first row is explicitly row-scoped data carries
+// RowScopedFirstRow: even when its text repeats t1's column header, that row
+// must never be treated as a repeated header and dropped. Producers without
+// row scopes (e.g. PDF) leave RowScopedFirstRow false, so repeated-header
+// trimming still applies there. The trim is also bounded by the continuation's
+// own declared header count: when t2 declares fewer headers than t1 (but at
+// least one), trimming t1's full run could delete a data row from t2, so keep
+// the rows instead.
+func trimmableLeadingHeaders(t1, t2 *entity.TableData, grid1, grid2 [][]entity.TableCell) int {
+	if t1.HeaderRows <= 0 || t2.RowScopedFirstRow {
+		return 0
+	}
+	if t2.HeaderRows > 0 && t2.HeaderRows < t1.HeaderRows {
+		return 0
+	}
+	if len(grid1) < t1.HeaderRows || len(grid2) <= t1.HeaderRows {
+		return 0
+	}
+	if !repeatsLeadingHeaders(grid1, grid2, t1.HeaderRows) {
+		return 0
+	}
+	return t1.HeaderRows
+}
+
+func repeatsLeadingHeaders(grid1, grid2 [][]entity.TableCell, rows int) bool {
+	for r := 0; r < rows; r++ {
+		if !cellsEqual(grid1[r], grid2[r]) {
+			return false
+		}
+	}
+	return true
+}
+
 func stitchTables(t1, t2 parser.TableItem) (parser.TableItem, bool) {
 	grid1 := t1.Table.Grid
 	grid2 := t2.Table.Grid
@@ -347,26 +387,8 @@ func stitchTables(t1, t2 parser.TableItem) (parser.TableItem, bool) {
 	}
 
 	// Continuation evidence check: require matching repeated header signature or continuation caption
-	hasContinuationEvidence := false
-	startRow := 0
-
-	if t1.Table.HeaderRows > 0 && len(grid2) > t1.Table.HeaderRows {
-		repeatsHeader := true
-		for r := 0; r < t1.Table.HeaderRows; r++ {
-			if !cellsEqual(grid1[r], grid2[r]) {
-				repeatsHeader = false
-				break
-			}
-		}
-		if repeatsHeader {
-			hasContinuationEvidence = true
-			startRow = t1.Table.HeaderRows
-		}
-	} else if len(grid2) > 1 && cellsEqual(grid1[0], grid2[0]) {
-		hasContinuationEvidence = true
-		startRow = 1
-	}
-
+	startRow := trimmableLeadingHeaders(t1.Table, t2.Table, grid1, grid2)
+	hasContinuationEvidence := startRow > 0
 	if !hasContinuationEvidence && isContinuationCaption(t1.Table.Caption, t2.Table.Caption) {
 		hasContinuationEvidence = true
 	}

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package handler
 
 import (
@@ -118,6 +134,27 @@ func TestChatSessionHandlerChatCompletionsRejectsNonPositiveMaxTokens(t *testing
 	}
 	if got := body["message"]; got != "`max_tokens` must be greater than 0." {
 		t.Fatalf("message=%v", got)
+	}
+}
+
+func TestChatSessionHandlerChatCompletionsRejectsNonPositiveRepetitionPenalty(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, value := range []string{"0", "-1.2"} {
+		t.Run(value, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(recorder)
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions", strings.NewReader(`{"repetition_penalty":`+value+`}`))
+			ctx.Request.Header.Set("Content-Type", "application/json")
+			(&ChatSessionHandler{}).ChatCompletions(ctx)
+
+			var body map[string]any
+			if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode response body: %v", err)
+			}
+			if body["code"] != float64(common.CodeBadRequest) || body["message"] != "`repetition_penalty` must be greater than 0." {
+				t.Fatalf("unexpected response: %#v", body)
+			}
+		})
 	}
 }
 

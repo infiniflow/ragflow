@@ -57,11 +57,11 @@ func TestDispatch_PDFMiniCPMOCR_ModelUUID(t *testing.T) {
 	origSelector, origResolve := selectedPDFOCRProvider, resolveModelConfig
 	t.Cleanup(func() { selectedPDFOCRProvider, resolveModelConfig = origSelector, origResolve })
 	modelID := "5b6f1d0c8a2e4f3b9c7d1e2f3a4b5c6d"
-	selectedPDFOCRProvider = func(_ context.Context, _ *gorm.DB, tenantID, selector string) string {
+	selectedPDFOCRProvider = func(_ context.Context, _ *gorm.DB, tenantID, selector string) (string, error) {
 		if tenantID == "test-tenant" && selector == modelID {
-			return "MiniCPM-OCR"
+			return "MiniCPM-OCR", nil
 		}
-		return ""
+		return "", nil
 	}
 	baseURL, apiKey := server.URL+"/v1", "minicpm-secret"
 	resolveModelConfig = func(_ context.Context, _ *gorm.DB, tenantID string, modelType entity.ModelType, modelRef string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
@@ -108,13 +108,17 @@ func TestSelectedPDFOCRProvider(t *testing.T) {
 		{"MiniCPM-OCR-1.0@MiniCPM-OCR", "MiniCPM-OCR"},
 		{"ndi-parse-low@default@Nace", "Nace"},
 		{"ndi-parse-high@Nace", "Nace"},
+		{"TeleOCR@local@Xinference", "Xinference"},
+		{"qwen-vl@Xinference", ""},
 		{"PaddleOCR-VL-1.6@default@PaddleOCR", ""},
 		{"SeerRay-Lab/Xiaomi-OCR-0@local@XiaomiOCR", "XiaomiOCR"},
 		{"SeerRay-Lab/Xiaomi-OCR-0@XiaomiOCR", "XiaomiOCR"},
 		// A bare model UUID is resolved within the tenant, which needs a database.
 		{"5b6f1d0c8a2e4f3b9c7d1e2f3a4b5c6d", ""},
 	} {
-		if got := defaultSelectedPDFOCRProvider(t.Context(), nil, "tenant", tc.selector); got != tc.want {
+		if got, err := defaultSelectedPDFOCRProvider(t.Context(), nil, "tenant", tc.selector); err != nil {
+			t.Fatal(err)
+		} else if got != tc.want {
 			t.Errorf("selector %q: got %v, want %v", tc.selector, got, tc.want)
 		}
 	}

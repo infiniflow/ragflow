@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dataset
 
 import (
@@ -277,7 +293,7 @@ func (d *DatasetService) ListSyncLogs(ctx context.Context, datasetID string, pag
 			taskIDs = append(taskIDs, scope.ResourceIDs...)
 		}
 	}
-	logs, total, err := d.connectorDAO.ListLogsByTaskIDs(ctx, dao.DB, taskIDs, datasetID, (page-1)*pageSize, pageSize)
+	logs, total, err := service.ListConnectorSyncLogsByTaskIDs(ctx, d.connectorDAO, taskIDs, datasetID, (page-1)*pageSize, pageSize)
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("list dataset connector sync logs: %w", err)
 	}
@@ -409,6 +425,7 @@ func datasetIngestionLogToMap(log *entity.PipelineOperationLog, latestEvent *ser
 		"operation_status":       log.OperationStatus,
 		"progress":               log.Progress,
 		"process_begin_at":       log.ProcessBeginAt,
+		"process_begin_time":     timeMillisValue(log.ProcessBeginAt),
 		"process_duration":       log.ProcessDuration,
 		"dsl":                    log.DSL,
 		"avatar":                 log.Avatar,
@@ -444,6 +461,7 @@ func fileIngestionLogToMap(log *entity.PipelineOperationLog, latestEvent *servic
 		"source_from":            log.SourceFrom,
 		"progress":               log.Progress,
 		"process_begin_at":       timePointerValue(log.ProcessBeginAt),
+		"process_begin_time":     timeMillisValue(log.ProcessBeginAt),
 		"process_duration":       log.ProcessDuration,
 		"dsl":                    jsonMapValue(log.DSL),
 		"task_type":              log.TaskType,

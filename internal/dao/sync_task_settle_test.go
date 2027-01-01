@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dao
 
 import (
@@ -9,6 +25,12 @@ import (
 	"ragflow/internal/entity"
 
 	"gorm.io/gorm"
+)
+
+var (
+	SetupSyncTaskTestDB   = setupSyncTaskTestDB
+	SetupSyncSettleTestDB = setupSyncSettleTestDB
+	SeedSyncSettleFixture = seedSyncSettleFixture
 )
 
 func setupSyncSettleTestDB(t *testing.T) *gorm.DB {
@@ -209,46 +231,23 @@ func TestCompletePruneTaskWithoutChainingKeepsPendingDiscoverable(t *testing.T) 
 	}
 }
 
-// A reschedule cancels the pending task and rebuilds a replacement from the
-// last completed row, so that row has to keep the retry set as well.
-func TestCompleteSyncTaskKeepsRetrySetForRescheduledReplacement(t *testing.T) {
+func TestCompletePruneTaskClearsRetryErrorMessage(t *testing.T) {
 	db := setupSyncSettleTestDB(t)
-	taskContext := seedSyncSettleFixture(t, db, "task-1", TaskTypeSync, SyncStatusRunning, false)
+	taskContext := seedSyncSettleFixture(t, db, "task-prune", TaskTypePrune, SyncStatusRunning, false)
+	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", "task-prune").
+		Updates(map[string]any{"error_msg": "previous attempt failed: task is RUNNING", "retry_count": 1, "error_count": 1}).Error; err != nil {
+		t.Fatal(err)
+	}
 	dao := NewSyncTaskDAO(db)
-	windowEnd := time.Now().Truncate(time.Second)
-	retrySet := `[{"source_id":"file-1","failures":1}]`
-	nextTaskID, err := dao.CompleteSyncTask(context.Background(), taskContext, windowEnd, retrySet, nil, 0, 0, 0, "")
-	if err != nil {
-		t.Fatalf("CompleteSyncTask: %v", err)
+	if _, err := dao.CompletePruneTask(context.Background(), taskContext, 2); err != nil {
+		t.Fatalf("CompletePruneTask: %v", err)
 	}
-
-	var done entity.SyncLogs
-	if err := db.Where("id = ?", "task-1").First(&done).Error; err != nil {
-		t.Fatalf("load completed task: %v", err)
+	var row entity.SyncLogs
+	if err := db.Where("id = ?", "task-prune").First(&row).Error; err != nil {
+		t.Fatal(err)
 	}
-	if done.FetchRetrySet != retrySet {
-		t.Fatalf("completed row retry set = %q, want %q", done.FetchRetrySet, retrySet)
-	}
-
-	// The user reschedules: the pending row is cancelled and the scheduler
-	// builds a replacement from the completed row.
-	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", nextTaskID).Update("status", SyncStatusCancel).Error; err != nil {
-		t.Fatalf("cancel pending task: %v", err)
-	}
-	if _, err := NewConnectorDAO().ScheduleConnectorTasks(context.Background(), db, "conn-1"); err != nil {
-		t.Fatalf("ScheduleConnectorTasks: %v", err)
-	}
-
-	var replacement entity.SyncLogs
-	if err := db.Where("connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", "conn-1", "kb-1", TaskTypeSync, SyncStatusSchedule).
-		Order("update_time DESC").First(&replacement).Error; err != nil {
-		t.Fatalf("load replacement task: %v", err)
-	}
-	if replacement.FetchRetrySet != retrySet {
-		t.Fatalf("replacement retry set = %q, want %q", replacement.FetchRetrySet, retrySet)
-	}
-	if replacement.PollRangeStart == nil || !replacement.PollRangeStart.Time().Equal(windowEnd) {
-		t.Fatalf("replacement watermark = %v, want %v", replacement.PollRangeStart, windowEnd)
+	if row.Status != SyncStatusDone || row.ErrorMsg != "" {
+		t.Fatalf("completed prune row status=%q error_msg=%q, want Done with empty error_msg", row.Status, row.ErrorMsg)
 	}
 }
 
@@ -305,4 +304,40 @@ func TestCompleteSyncTaskPreservesPendingRetriesItNeverProcessed(t *testing.T) {
 		t.Fatalf("load completed task: %v", err)
 	}
 	assertRetries("completed task", completed.FetchRetrySet)
+}
+
+func TestSharePointReusedSuccessorScope(t *testing.T) {
+	for _, tc := range []struct {
+		name, scope string
+		preserve    bool
+	}{
+		{"same selection", "selection-a", true},
+		{"restored selection", "selection-b", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupSyncSettleTestDB(t)
+			run := seedSyncSettleFixture(t, db, "current", TaskTypeSync, SyncStatusRunning, false)
+			run.Task.PollScope = "selection-a"
+			start := time.Now().Add(-time.Hour).Truncate(time.Second)
+			pending := entity.SyncLogs{ID: "pending", ConnectorID: "conn-1", KbID: "kb-1", TaskType: TaskTypeSync, Status: SyncStatusSchedule, PollScope: tc.scope, PollRangeStart: entity.NewFlexibleTime(&start)}
+			if err := db.Create(&pending).Error; err != nil {
+				t.Fatal(err)
+			}
+			id, err := NewSyncTaskDAO(db).CompleteSyncTask(t.Context(), run, time.Now(), "", nil, 0, 0, 0, "")
+			if err != nil || id != pending.ID {
+				t.Fatalf("reused task = %q, err = %v", id, err)
+			}
+			var next entity.SyncLogs
+			if err := db.First(&next, "id = ?", id).Error; err != nil {
+				t.Fatal(err)
+			}
+			if tc.preserve {
+				if next.PollScope != tc.scope || next.PollRangeStart == nil || !next.PollRangeStart.Time().Equal(start) {
+					t.Fatal("matching polling boundary lost")
+				}
+			} else if next.PollScope != "" || next.PollRangeStart != nil {
+				t.Fatal("stale polling boundary retained")
+			}
+		})
+	}
 }

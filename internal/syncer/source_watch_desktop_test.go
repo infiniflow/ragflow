@@ -1,26 +1,27 @@
-//go:build desktop
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
-//
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
-//
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//     http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
-//
+//go:build desktop
 
 package syncer
 
 import (
 	"context"
 	"path/filepath"
+	fsconnector "ragflow/internal/syncer/connector/filesystem"
 	"testing"
 	"time"
 
@@ -28,7 +29,6 @@ import (
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
-	"ragflow/internal/localfs"
 )
 
 // A local source whose last scan failed must stay in the watch list. The watcher
@@ -156,7 +156,7 @@ func TestObserveEventHonorsIgnoreAndRecursive(t *testing.T) {
 func TestReconcileTracksVolumeReplacementState(t *testing.T) {
 	db := setupSyncerDB(t)
 	root := t.TempDir()
-	identity := localfs.RootIdentity(root)
+	identity := fsconnector.RootIdentity(root)
 	if identity == "" {
 		t.Skip("temporary directory has no identifiable volume")
 	}
@@ -191,5 +191,30 @@ func TestReconcileTracksVolumeReplacementState(t *testing.T) {
 	}
 	if healthy.SourceState != "" {
 		t.Fatalf("restored volume state = %q, want cleared", healthy.SourceState)
+	}
+}
+
+func TestWatcherDegradedStatusOnAddFailureAndRecovery(t *testing.T) {
+	w, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+
+	root := t.TempDir()
+	missing := filepath.Join(root, "does-not-exist-dir")
+	sources := []localSourceRecord{{id: "conn-deg", root: root, recursive: true}}
+	localSourceWatchDegraded.Delete("conn-deg")
+	defer localSourceWatchDegraded.Delete("conn-deg")
+
+	diffSourceWatches(w, sources, map[string]struct{}{missing: {}})
+	if deg, reason := LocalSourceWatchDegradedStatus("conn-deg"); !deg || reason == "" {
+		t.Fatalf("expected degraded watcher status after failed watch Add, got deg=%v reason=%q", deg, reason)
+	}
+
+	// Reconcile with a healthy watch set (no failed Adds for this source) clears it.
+	diffSourceWatches(w, sources, map[string]struct{}{root: {}})
+	if deg, reason := LocalSourceWatchDegradedStatus("conn-deg"); deg {
+		t.Fatalf("expected degraded status to clear once watches healthy, still: %s", reason)
 	}
 }

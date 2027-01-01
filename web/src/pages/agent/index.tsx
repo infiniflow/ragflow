@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { PipelinePreview } from '@/ee/pages/agent/pipeline-preview';
 import EmbedDialog, {
   defaultWidgetSettings,
@@ -21,6 +37,8 @@ import {
   ModelResourceAccessUserIdContext,
   ModelResourceTenantIdContext,
 } from '@/hooks/use-llm-request';
+import { Operator } from './constant';
+import useGraphStore from './store';
 import { useFetchCanvasPresence } from '@/ee/hooks/use-agent-presence';
 import { AgentEditGuard } from '@/ee/pages/agent/agent-edit-guard';
 import { hasReadPermission } from '@/ee/utils/permission-util';
@@ -99,6 +117,19 @@ export default function Agent() {
     },
     [saveGraph],
   );
+  const nodes = useGraphStore((state) => state.nodes);
+  // Draft saving stays allowed with legacy multi-Extractor canvases; only
+  // publishing is blocked (mirrors the server-side publish check).
+  const extractorCount = useMemo(
+    () =>
+      nodes.filter(
+        (node) =>
+          node.data?.label === Operator.Extractor ||
+          node.id.startsWith(`${Operator.Extractor}:`),
+      ).length,
+    [nodes],
+  );
+  const publishDisabled = isPipeline && extractorCount > 1;
   const { data: agentDetail } = useFetchAgent();
   // The checklist displays all issues; Run separately checks blocking rules.
   const { issues } = useCanvasChecklist({
@@ -219,6 +250,12 @@ export default function Agent() {
                 agentDetail={agentDetail}
                 loading={loading}
                 onPublish={handlePublish}
+                disabled={publishDisabled}
+                disabledReason={
+                  publishDisabled
+                    ? t('flow.version.multipleExtractorsPublishHint')
+                    : undefined
+                }
               />
             </AgentEditGuard>
             {isPipeline ? <PipelinePreview /> : runButton}

@@ -1,5 +1,3 @@
-//go:build !desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build !desktop
 
 package handler
 
@@ -41,18 +41,17 @@ import (
 	"strings"
 )
 
-// defaultForType returns the schema-default value for the given type
-// token. Mirrors python's `default_for_type` at agent_api.py:1939-1955.
+// defaultForType returns the schema-default value for the given type token.
 //
 // Special cases:
-//   - "file"        → []any{} (a list, the python empty list)
-//   - "object"      → map[string]any{} (a dict)
-//   - "boolean"     → false
-//   - "number"      → 0 (float64 to match python's int/float unification)
-//   - "string"      → ""
+//   - "file"               → []any{}
+//   - "object"             → map[string]any{}
+//   - "boolean"            → false
+//   - "number"             → float64(0)
+//   - "string"             → ""
 //   - "array"/"array<...>" → []any{}
-//   - "null"        → nil
-//   - anything else → nil
+//   - "null"               → nil
+//   - anything else        → nil
 func defaultForType(t string) any {
 	switch t {
 	case "file":
@@ -74,15 +73,14 @@ func defaultForType(t string) any {
 	return nil
 }
 
-// autoCastValue mirrors python's auto_cast_value at agent_api.py:1957-2016.
-// It accepts already-decoded values unchanged and converts string values
-// to the schema-expected type when possible.
+// autoCastValue accepts already-decoded values unchanged and converts string
+// values to the schema-expected type when possible.
 //
 // Returns an error when conversion is impossible (e.g. "abc" → number).
 func autoCastValue(value any, expectedType string) (any, error) {
 	if _, isString := value.(string); !isString {
-		// Non-string values are passed through unchanged; the Python
-		// reference only converts when the source is a string.
+		// Non-string values are passed through unchanged; coercion only applies
+		// when the source value is a string.
 		return value, nil
 	}
 	v := strings.TrimSpace(value.(string))
@@ -96,17 +94,15 @@ func autoCastValue(value any, expectedType string) (any, error) {
 		}
 		return nil, fmt.Errorf("cannot convert %q to boolean", value)
 	case "number":
-		// Python tries int first, then float. In Go strconv.Atoi handles
-		// int; for float we fall back to ParseFloat. Negative integers
-		// must be supported (the python `v[1:].isdigit()` guard does
-		// that).
+		// Try integer parsing first, then fall back to float64. Negative
+		// integers must be supported.
 		//
 		// The integer branch must not go through float64: a form field is
 		// text, so `order_id=1234567890123456789` is converted here, and
-		// float64 rounds anything above 2^53 - an ID the caller sent exactly
-		// reached the canvas as ...56800. Python's int(v) is exact, so this
-		// returns int64, and a literal wider than int64 stays json.Number
-		// instead of overflowing into +Inf.
+		// float64 rounds anything above 2^53 — an ID the caller sent exactly
+		// would reach the canvas as ...56800. Keep exact integers as int64,
+		// and leave literals wider than int64 as json.Number instead of
+		// overflowing into +Inf.
 		if v != "" && (v[0] == '-' && len(v) > 1 || v[0] >= '0' && v[0] <= '9') {
 			// Try int first (no fractional part, no exponent).
 			if !strings.ContainsAny(v, ".eE") {
@@ -119,9 +115,8 @@ func autoCastValue(value any, expectedType string) (any, error) {
 					// Beyond int64. Keep it as a json.Number, but canonicalise
 					// first: a zero-padded literal (`0001844...`) is NOT valid
 					// JSON — encoding/json refuses the leading zeros — so an
-					// Invoke that carries the field died at json.Marshal before
-					// any outbound request. Python's int(v) normalises the
-					// digits; so does the decimal canonicalisation here.
+					// Invoke that carries the field would fail at json.Marshal
+					// before any outbound request.
 					if canonical, ok := canonicalizeDecimalLiteral(v); ok {
 						return json.Number(canonical), nil
 					}
@@ -135,9 +130,9 @@ func autoCastValue(value any, expectedType string) (any, error) {
 		}
 		return f, nil
 	case "object":
-		// Decode with UseNumber: an object carried as text (`{"a":1}{...}`)
-		// has the same digit problem as the body itself, so the numbers inside
-		// it are normalised to the Python model instead of float64.
+		// Decode with UseNumber: an object carried as text has the same
+		// precision issue as the body itself, so numbers inside it are
+		// normalised to int64/float64/json.Number instead of float64.
 		var parsed map[string]any
 		if err := decodeJSONPreservingNumbers([]byte(v), &parsed); err != nil {
 			return nil, fmt.Errorf("cannot convert %q to object", value)
@@ -151,8 +146,7 @@ func autoCastValue(value any, expectedType string) (any, error) {
 		}
 		return normalizeJSONNumbers(parsed), nil
 	}
-	// "string" / "file" / unknown — return as-is (matching the python
-	// passthrough branches at the bottom of auto_cast_value).
+	// "string" / "file" / unknown — return as-is.
 	return value, nil
 }
 
@@ -180,9 +174,8 @@ func canonicalizeDecimalLiteral(text string) (string, bool) {
 	return canonical, true
 }
 
-// validateType mirrors python's validate_type at agent_api.py:2019-2051.
-// It returns true when `value` is structurally compatible with type `t`.
-// Unknown types pass through (python parity: agent_api.py:2051).
+// validateType returns true when `value` is structurally compatible with type `t`.
+// Unknown types pass through.
 func validateType(value any, t string) bool {
 	if t == "" {
 		return true
@@ -200,15 +193,13 @@ func validateType(value any, t string) bool {
 			return true
 		case json.Number:
 			// An integer literal wider than int64 stays json.Number through
-			// normalizeJSONNumbers so its digits survive (Python's int is
-			// arbitrary precision). It is still a number.
+			// normalizeJSONNumbers so its exact digits survive. It is still a number.
 			//
 			// Float64 has a range, the literal may not: 10^400 overflows and
 			// comes back as strconv.ErrRange. That is a *range* complaint,
-			// not a syntax one - the digits are a perfectly good JSON number
-			// and Python accepts them - so it must not turn into a type
-			// mismatch. Anything else (a literal that is not a number at all)
-			// stays a mismatch.
+			// not a syntax one — the digits are still a valid JSON number, so
+			// it must not turn into a type mismatch. Anything else (a literal
+			// that is not a number at all) stays a mismatch.
 			if _, err := value.(json.Number).Float64(); err != nil {
 				var numErr *strconv.NumError
 				return errors.As(err, &numErr) && errors.Is(numErr.Err, strconv.ErrRange)
@@ -247,7 +238,7 @@ func validateType(value any, t string) bool {
 		}
 		return true
 	}
-	// Unknown type — pass through (python parity at line 2051).
+	// Unknown type — pass through.
 	return true
 }
 
@@ -297,7 +288,7 @@ func jsonTypeName(value any) string {
 	return "unknown"
 }
 
-// extractBySchema mirrors python's extract_by_schema at agent_api.py:1896-1936.
+// extractBySchema extracts and validates fields from `data` according to `schema`.
 //
 // Behaviour:
 //   - `data` may be nil; treated as empty map.
@@ -337,7 +328,7 @@ func extractBySchema(data map[string]any, schema map[string]any, name string) (m
 		}
 		raw, present := data[lookupKey]
 
-		// 1. Required field missing → error (python agent_api.py:1913).
+		// 1. Required field missing → error.
 		isRequired := slices.Contains(required, field)
 		if isRequired && !present {
 			return nil, fmt.Errorf("%s missing required field: %s", name, field)
@@ -389,8 +380,7 @@ func extractBySchema(data map[string]any, schema map[string]any, name string) (m
 }
 
 // stringSlice accepts either a []string or []any for the schema's
-// `required` field. Mirrors the python list-or-tuple-or-set union
-// handling at agent_api.py:1788-1798.
+// `required` field.
 func stringSlice(v any) []string {
 	switch s := v.(type) {
 	case []string:

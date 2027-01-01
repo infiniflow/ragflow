@@ -17,10 +17,11 @@
 package pipeline
 
 import (
-	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
+
+	"ragflow/internal/agent/canvas"
 )
 
 // ExtractPayload extracts the terminal component's output from a pipeline run
@@ -33,6 +34,10 @@ func ExtractPayload(dsl string, out map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return extractPayload(terminalIDs, out)
+}
+
+func extractPayload(terminalIDs []string, out map[string]any) (map[string]any, error) {
 	if len(terminalIDs) != 1 {
 		return nil, fmt.Errorf("pipeline requires exactly 1 terminal, got %d: %v", len(terminalIDs), terminalIDs)
 	}
@@ -55,85 +60,61 @@ func ExtractPayload(dsl string, out map[string]any) (map[string]any, error) {
 // connections (terminals / sinks). Disconnected canvas components are not part
 // of a run and therefore must not affect terminal selection.
 func TerminalComponentIDs(raw []byte) ([]string, error) {
-	var tpl map[string]any
-	if err := json.Unmarshal(raw, &tpl); err != nil {
+	root, err := UnwrapCanvasDSL(raw)
+	if err != nil {
 		return nil, fmt.Errorf("unmarshal canvas dsl: %w", err)
 	}
-	root := tpl
-	if nested, ok := tpl["dsl"].(map[string]any); ok {
-		root = nested
-	}
-	components, ok := root["components"].(map[string]any)
+	rawComponents, ok := root["components"].(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("canvas dsl missing components map")
 	}
-	roots := make([]string, 0, 2)
-	for id, rawComp := range components {
-		comp, ok := rawComp.(map[string]any)
+	components := make(map[string]canvas.CanvasComponent, len(rawComponents))
+	for id, raw := range rawComponents {
+		comp, ok := raw.(map[string]any)
 		if !ok {
-			return nil, fmt.Errorf("component %q has invalid type %T", id, rawComp)
+			return nil, fmt.Errorf("component %q has invalid type %T", id, raw)
 		}
-		if componentName(comp) == "file" || componentName(comp) == "begin" {
-			roots = append(roots, id)
+		components[id] = canvas.DecodeComponent(comp)
+	}
+	ids, _ := resolveTerminals(components)
+	return ids, nil
+}
+
+// resolveTerminals follows the same edges as the canvas runtime for both
+// payload selection and deciding whether a Tokenizer can defer its vectors.
+func resolveTerminals(components map[string]canvas.CanvasComponent) ([]string, bool) {
+	var queue []string
+	for id, comp := range components {
+		switch strings.ToLower(comp.Obj.ComponentName) {
+		case "file", "begin", "memorymessage":
+			queue = append(queue, id)
 		}
 	}
-	// Minimal/raw DSLs used by older callers may omit component metadata. Keep
-	// their historical sink scan rather than inventing an entry point.
-	if len(roots) == 0 {
-		roots = make([]string, 0, len(components))
+	// A graph without an explicit entry is scanned for all sinks.
+	if len(queue) == 0 {
 		for id := range components {
-			roots = append(roots, id)
+			queue = append(queue, id)
 		}
 	}
 
-	reachable := make(map[string]bool, len(components))
-	queue := append([]string(nil), roots...)
+	var terminals, tokenizers []string
+	visited := make(map[string]bool, len(components))
 	for len(queue) > 0 {
 		id := queue[0]
 		queue = queue[1:]
-		if reachable[id] {
+		comp, ok := components[id]
+		if !ok || visited[id] {
 			continue
 		}
-		if _, ok := components[id]; !ok {
-			continue
+		visited[id] = true
+		if strings.EqualFold(comp.Obj.ComponentName, "Tokenizer") {
+			tokenizers = append(tokenizers, id)
 		}
-		reachable[id] = true
-		comp := components[id].(map[string]any)
-		if downstream, ok := comp["downstream"].([]any); ok {
-			for _, rawChild := range downstream {
-				if child, ok := rawChild.(string); ok {
-					queue = append(queue, child)
-				}
-			}
-		}
-	}
-
-	terminals := make([]string, 0, len(reachable))
-	for id := range reachable {
-		comp := components[id].(map[string]any)
-		switch downstream := comp["downstream"].(type) {
-		case nil:
+		if len(comp.Downstream) == 0 {
 			terminals = append(terminals, id)
-		case []any:
-			if len(downstream) == 0 {
-				terminals = append(terminals, id)
-			}
-		default:
-			// Non-slice downstream means the component is connected; ignore it here.
 		}
+		queue = append(queue, comp.Downstream...)
 	}
 	sort.Strings(terminals)
-	return terminals, nil
-}
-
-func componentName(comp map[string]any) string {
-	if obj, ok := comp["obj"].(map[string]any); ok {
-		if name, ok := obj["component_name"].(string); ok {
-			return strings.ToLower(name)
-		}
-	}
-	if name, ok := comp["name"].(string); ok {
-		return strings.ToLower(name)
-	}
-	return ""
+	return terminals, len(terminals) == 1 && len(tokenizers) == 1 && terminals[0] == tokenizers[0]
 }

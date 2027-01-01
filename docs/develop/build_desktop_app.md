@@ -16,7 +16,7 @@ external backend runs inside the process.
 
 | Deployed build | Desktop build |
 | --- | --- |
-| Kvrocks | pebbis, served over loopback RESP |
+| Kvrocks | ratis (Badger-backed), served over loopback RESP |
 | NATS | nats-server with JetStream, in-process |
 | MinIO / S3 | versitygw POSIX gateway, in-process |
 | Infinity | Infinity's embedded engine, linked into the binary |
@@ -179,19 +179,19 @@ The copy is not a plain `cp`:
 - On Linux the LLVM sections a Rust staticlib carries (`.llvmbc`, `.llvmcmd`,
   `.linker-options`) are removed, because Go refuses an archive that still has them. This is what
   needs `objcopy`.
-- The bundled zstd (1.5.7, from parquet's `zstd-sys`) is renamed into the `infzstd_` namespace: the
-  binary also gets zstd 1.4.5 through pebble's cgo build, and two copies sharing symbol names could
-  each allocate a context the other compresses with.
+- The bundled zstd (1.5.7, from parquet's `zstd-sys`) is renamed into the `infzstd_` namespace so
+  the engine keeps calling its own copy even if another library in the link brings a C zstd.
 - `rust_eh_personality`, which every Rust staticlib in the link defines, is renamed into
   `infengine_` on macOS, where the linker has no `--allow-multiple-definition`.
 
 Each staged archive is about 190 MB and only the newest is kept.
 
 The analyzer archive `librag_analyzer.a` (Linux and macOS, always from the `infinity-dev` package)
-is staged the same way into
-`.cache/infinity-analyzer/<version>/<os>-<arch>/v1-<size>-<mtime>/librag_analyzer.a`: its LLVM
-sections are stripped on Linux, and on macOS its `rust_eh_personality` is renamed to
-`infanalyzer_rust_eh_personality` so the third Rust archive in the link does not clash.
+is staged under `.cache/infinity-analyzer/<version>/<os>-<arch>/`. On Linux the build strips
+its LLVM sections. On macOS the packaged analyzer and engine share the same Rust standard
+library, so both use `infengine_rust_eh_personality`. With a custom engine the analyzer keeps
+its own `infanalyzer_rust_eh_personality`. The cache key includes `infengine_` for the shared
+case so switching engines cannot reuse an analyzer staged with the other name.
 
 ## Frontend bundle
 

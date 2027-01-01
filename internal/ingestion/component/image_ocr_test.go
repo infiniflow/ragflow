@@ -1,16 +1,18 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package component
 
@@ -19,6 +21,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -664,13 +667,28 @@ func TestImageOCRUnlimitedWithoutURLFailsEarly(t *testing.T) {
 	}
 }
 
-// TestImageOCRZhipuAndXiaomiSupported is a P1 guard: both drivers really parse
+func TestOvisOCR3TruncatedImageDoesNotFailOver(t *testing.T) {
+	// Keep the PNG header so image dispatch can validate the dimensions.
+	data := picturePNG(t)
+	data = data[:len(data)/2]
+	if _, err := decodeDispatchImage(data, false); err != nil {
+		t.Fatal(err)
+	}
+	db, requests := imageOCRFixture(t, "OvisOCR3", false)
+	_, err := extractSelectedImageOCR(t.Context(), db, "tenant-1", "model-b", data)
+	if !errors.Is(err, io.ErrUnexpectedEOF) || ocrFailoverCanRetry(err) || len(requests.list()) != 0 {
+		t.Fatalf("truncated image: err=%v requests=%d", err, len(requests.list()))
+	}
+}
+
+// TestImageOCRSelectedDrivers verifies that the selected drivers can parse
 // images, so the image selector gate must admit them and route to their server.
-func TestImageOCRZhipuAndXiaomiSupported(t *testing.T) {
+func TestImageOCRSelectedDrivers(t *testing.T) {
 	cases := []struct {
 		name, provider, path, response, wantText string
 	}{
 		{"zhipu", "ZHIPU-AI", "/layout_parsing", `{"md_results":"zhipu text"}`, "zhipu text"},
+		{"ovisocr3", "OvisOCR3", "/v1/chat/completions", `{"choices":[{"message":{"content":"ovis text"}}]}`, "ovis text"},
 		{"xiaomi", "XiaomiOCR", "/v1/chat/completions", `{"choices":[{"message":{"content":"xiaomi text"}}]}`, "xiaomi text"},
 	}
 	for _, tc := range cases {
