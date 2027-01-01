@@ -748,25 +748,11 @@ func (h *DocumentHandler) ListDocuments(c *gin.Context) {
 		common.RespondError(c, common.CodeServerError, "failed to resolve document permissions: "+permissionErr.Error())
 		return
 	}
-	runIDs := make([]string, 0, len(documents))
-	for _, doc := range documents {
-		if doc != nil && doc.PipelineLogID != nil && *doc.PipelineLogID != "" {
-			runIDs = append(runIDs, *doc.PipelineLogID)
-		}
-	}
-	latestEventsByRun := map[string]*service.IngestionEventItem{}
-	if lookup, ok := h.documentService.(latestIngestionEventLookup); ok && len(runIDs) > 0 {
-		var lookupErr error
-		latestEventsByRun, lookupErr = lookup.LatestIngestionEventsByPipelineLogIDs(ctx, runIDs)
-		if lookupErr != nil {
-			common.Warn("failed to load latest ingestion events for document list", zap.Error(lookupErr))
-			latestEventsByRun = map[string]*service.IngestionEventItem{}
-		}
-	}
-	// Apply the post-query time filters first, then read metadata for the
-	// surviving documents in a single batch instead of one query per document.
+	// Page and count file links as before, but look up each visible document
+	// and pipeline run only once, after the creation-time filter.
 	eligibleDocs := make([]*entity.DocumentListItem, 0, len(documents))
 	docIDs := make([]string, 0, len(documents))
+	runIDs := make([]string, 0, len(documents))
 	for _, doc := range documents {
 		if opts.CreateTimeFrom > 0 && doc.CreateTime != nil && *doc.CreateTime < opts.CreateTimeFrom {
 			continue
@@ -775,13 +761,23 @@ func (h *DocumentHandler) ListDocuments(c *gin.Context) {
 			continue
 		}
 		eligibleDocs = append(eligibleDocs, doc)
-		if doc != nil {
-			docIDs = append(docIDs, doc.ID)
+		docIDs = append(docIDs, doc.ID)
+		if doc.PipelineLogID != nil && *doc.PipelineLogID != "" {
+			runIDs = append(runIDs, *doc.PipelineLogID)
+		}
+	}
+	latestEventsByRun := map[string]*service.IngestionEventItem{}
+	if lookup, ok := h.documentService.(latestIngestionEventLookup); ok && len(runIDs) > 0 {
+		var lookupErr error
+		latestEventsByRun, lookupErr = lookup.LatestIngestionEventsByPipelineLogIDs(ctx, common.Deduplicate(runIDs))
+		if lookupErr != nil {
+			common.Warn("failed to load latest ingestion events for document list", zap.Error(lookupErr))
+			latestEventsByRun = map[string]*service.IngestionEventItem{}
 		}
 	}
 	var metaByDoc map[string]map[string]interface{}
 	if len(docIDs) > 0 {
-		metaByDoc, _ = h.documentService.GetDocumentMetadataByIDs(ctx, datasetID, docIDs)
+		metaByDoc, _ = h.documentService.GetDocumentMetadataByIDs(ctx, datasetID, common.Deduplicate(docIDs))
 	}
 	for _, doc := range eligibleDocs {
 		metaFields := metaByDoc[doc.ID]
