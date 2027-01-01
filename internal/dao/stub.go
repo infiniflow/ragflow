@@ -43,9 +43,9 @@ var mysqlFollowStoredNullabilityEE = map[string]bool{}
 // tenantDAOTestExtraModels adds no tables beyond the community schema.
 func tenantDAOTestExtraModels() []interface{} { return nil }
 
-// permissionDataModelsEE returns no additional entities in the community
+// PermissionDataModelsEE returns no additional entities in the community
 // edition.
-func permissionDataModelsEE() []interface{} { return nil }
+func PermissionDataModelsEE() []interface{} { return nil }
 
 // billingDataModelsEE returns no billing tables in the community edition.
 func billingDataModelsEE() []interface{} { return nil }
@@ -124,3 +124,11 @@ func fileCommitDataModelsEE() []interface{} {
 
 func migrateConnectorIdentityBindings(context.Context, *gorm.DB) error      { return nil }
 func connectorIdentityBindingsNeedMigration(context.Context, *gorm.DB) bool { return false }
+
+// MarkGroupMemberInactive is unsupported in the community edition: model
+// groups are enterprise-only, so a gp- reference never resolves and shared
+// callers never reach the failover flip. It reports false — nothing was
+// retired.
+func MarkGroupMemberInactive(_ context.Context, _ *gorm.DB, _, _, _ string, _ entity.ModelType) (bool, error) {
+	return false, nil
+}

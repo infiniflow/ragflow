@@ -67,21 +67,6 @@ func (s *FileService) UploadFile(ctx context.Context, parentID string, files []*
 		return nil, err
 	}
 
-	maxFileNumPerUser := common.GetEnv(common.EnvMaxFileNumPerUser)
-	if maxFileNumPerUser != "" {
-		var maxNum int64
-		if _, err = fmt.Sscanf(maxFileNumPerUser, "%d", &maxNum); err == nil && maxNum > 0 {
-			var docCount int64
-			docCount, err = s.GetDocCount(ctx, tenantID)
-			if err != nil {
-				return nil, fmt.Errorf("failed to get document count: %w", err)
-			}
-			if docCount >= maxNum {
-				return nil, fmt.Errorf("exceed the maximum file number of a free user")
-			}
-		}
-	}
-
 	storageImpl := storage.GetStorageFactory().GetStorage()
 	if storageImpl == nil {
 		return nil, fmt.Errorf("storage not initialized")
@@ -212,7 +197,7 @@ func (s *FileService) UploadInfos(ctx context.Context, files []*multipart.FileHe
 	results := make([]map[string]interface{}, 0, len(files))
 	for _, fileHeader := range files {
 		filename := fileHeader.Filename
-		if err := s.checkUploadInfoHealth(ctx, filename); err != nil {
+		if err := s.checkUploadInfoHealth(filename); err != nil {
 			return nil, err
 		}
 		src, err := fileHeader.Open()
@@ -285,24 +270,9 @@ func (s *FileService) toUploadInfoResponse(file *entity.File, mimeType string) m
 	}
 }
 
-func (s *FileService) checkUploadInfoHealth(ctx context.Context, filename string) error {
-	userID := permission.UserIDFromContext(ctx)
+func (s *FileService) checkUploadInfoHealth(filename string) error {
 	if filename == "" {
 		return fmt.Errorf("No file selected!")
-	}
-	maxFileNumPerUser := common.GetEnv(common.EnvMaxFileNumPerUser)
-	if maxFileNumPerUser != "" {
-		var maxNum int64
-		if _, err := fmt.Sscanf(maxFileNumPerUser, "%d", &maxNum); err == nil && maxNum > 0 {
-			var docCount int64
-			docCount, err = dao.NewDocumentDAO().CountByUserID(ctx, dao.DB, userID)
-			if err != nil {
-				return fmt.Errorf("failed to get document count: %w", err)
-			}
-			if docCount >= maxNum {
-				return fmt.Errorf("exceed the maximum file number of a free user")
-			}
-		}
 	}
 	if err := validateUploadInfoFilename(filename); err != nil {
 		return err

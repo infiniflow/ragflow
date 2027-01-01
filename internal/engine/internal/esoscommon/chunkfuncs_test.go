@@ -86,19 +86,18 @@ func TestCopyFields(t *testing.T) {
 }
 
 func TestChunkExtraTextEncoding(t *testing.T) {
-	const encoded = `{"image_refs":[],"producer":"pdf"}`
 	row := map[string]any{"extra": map[string]any{"producer": "pdf", "image_refs": []any{}}}
-	for _, input := range []map[string]any{row, {"extra": entity.JSONMap{"producer": "pdf", "image_refs": []any{}}}, {"extra": encoded}} {
-		doc, err := esoscommon.CopyChunkFields(input)
-		if err != nil || doc["extra"] != encoded {
+	for _, input := range []map[string]any{row, {"extra": entity.JSONMap{"producer": "pdf", "image_refs": []any{}}}} {
+		doc, _, err := esoscommon.CopyChunkFields(input)
+		if err != nil || doc["extra"] != `{"image_refs":[],"producer":"pdf"}` {
 			t.Fatalf("extra = %#v, err = %v", doc["extra"], err)
 		}
 	}
 	if _, ok := row["extra"].(map[string]any); !ok {
 		t.Fatal("encoding mutated the original chunk")
 	}
-	if _, err := esoscommon.CopyChunkFields(map[string]any{"extra": map[string]any{"bad": make(chan int)}}); err == nil {
-		t.Fatal("unencodable extra must fail the write")
+	if _, _, err := esoscommon.CopyChunkFields(map[string]any{"extra": []any{}}); err == nil {
+		t.Fatal("non-object extra must fail the write")
 	}
 }
 
@@ -280,6 +279,32 @@ func TestBuildQueryStringQuery(t *testing.T) {
 	}
 }
 
+func TestBuildQueryStringQueryKeepCase(t *testing.T) {
+	// Default: the query_string lowercase fold applies — letters fold while
+	// query-string operators and non-letter characters (wildcards, quotes)
+	// pass through unchanged.
+	folded := esoscommon.BuildQueryStringQuery(&types.MatchTextExpr{MatchingText: "*AURORA* AND nebula"}, false, false)
+	qs, _ := folded["query_string"].(map[string]interface{})
+	if qs == nil {
+		t.Fatalf("expected query_string clause, got %v", folded)
+	}
+	if q, _ := qs["query"].(string); q != "*aurora* AND nebula" {
+		t.Errorf("default fold: expected %q, got %q", "*aurora* AND nebula", q)
+	}
+
+	// KeepCase=true skips the fold — wildcard patterns like *AURORA* reach
+	// the engine with their original case so case-sensitive keyword matches
+	// keep working.
+	kept := esoscommon.BuildQueryStringQuery(&types.MatchTextExpr{MatchingText: "*AURORA* AND nebula", KeepCase: true}, false, false)
+	qs, _ = kept["query_string"].(map[string]interface{})
+	if qs == nil {
+		t.Fatalf("expected query_string clause, got %v", kept)
+	}
+	if q, _ := qs["query"].(string); q != "*AURORA* AND nebula" {
+		t.Errorf("KeepCase=true must preserve the original casing, got %q", q)
+	}
+}
+
 func TestParseOrderByExpr(t *testing.T) {
 	q := esoscommon.ParseOrderByExpr(&types.OrderByExpr{Fields: []types.OrderByField{{Field: "a", Type: types.SortAsc}}})
 	if q == nil {
@@ -411,6 +436,44 @@ func TestGetMemoryMessageMapping(t *testing.T) {
 	}
 }
 
+// TestMemoryMessageBasePropertiesCoverTheEnvelope pins the columns an existing
+// memory index is topped up with. A column that is declared only inside the
+// mapping factory can never reach an index created before it existed, and the
+// first write then leaves its type to dynamic mapping.
+func TestMemoryMessageBasePropertiesCoverTheEnvelope(t *testing.T) {
+	base := esoscommon.MemoryMessageBaseProperties()
+	if _, ok := base["mentioned_at"]; !ok {
+		t.Fatal("mentioned_at is missing from the envelope columns")
+	}
+	dated, _ := base["mentioned_at"].(map[string]interface{})
+	if dated["type"] != "date" {
+		t.Fatalf("mentioned_at = %#v, want a date column", base["mentioned_at"])
+	}
+	for _, field := range []string{"session_id", "valid_at", "invalid_at", "forget_at", "message_type_kwd", "status_int", "message_id"} {
+		if _, ok := base[field]; !ok {
+			t.Fatalf("%s is missing from the envelope columns", field)
+		}
+	}
+
+	// The factory must stay the union of the envelope, the extra columns and the
+	// vector field, or the top-up would resurrect a column the factory dropped.
+	mapping := esoscommon.GetMemoryMessageMapping(128, esoscommon.ESVectorField)
+	properties, _ := mapping["mappings"].(map[string]interface{})["properties"].(map[string]interface{})
+	for name := range base {
+		if _, ok := properties[name]; !ok {
+			t.Fatalf("factory mapping dropped envelope column %q", name)
+		}
+	}
+	for name := range esoscommon.MemoryMessageExtraProperties() {
+		if _, ok := properties[name]; !ok {
+			t.Fatalf("factory mapping dropped extra column %q", name)
+		}
+	}
+	if _, ok := properties[esoscommon.MemoryMessageVectorField(128)]; !ok {
+		t.Fatal("factory mapping dropped the vector field")
+	}
+}
+
 func TestRefreshChunkIndex(t *testing.T) {
 	for _, tc := range []struct {
 		status int
@@ -421,6 +484,7 @@ func TestRefreshChunkIndex(t *testing.T) {
 		{404, `{"error":{"type":"index_not_found_exception"}}`, true},
 		{404, `{}`, false},
 		{200, `{"_shards":{"failed":1}}`, false},
+		{200, `{"_shards":{}}`, false},
 		{200, `{}`, false},
 		{503, `{"_shards":{"failed":0}}`, false},
 	} {
@@ -432,6 +496,185 @@ func TestRefreshChunkIndex(t *testing.T) {
 		}, "ragflow_test")
 		if (err == nil) != tc.ok {
 			t.Errorf("response %d %s: %v", tc.status, tc.body, err)
+		}
+	}
+
+}
+
+func TestChunkSourceDecodesStoredExtraOnlyOnRead(t *testing.T) {
+	const object = `{"handle":18446744073709551615}`
+	quoted, _ := json.Marshal(object)
+	for _, value := range []any{json.RawMessage(object), object, string(quoted)} {
+		data, _ := json.Marshal(map[string]any{"extra": value, "score": 1})
+		var row esoscommon.ChunkSource
+		if err := json.Unmarshal(data, &row); err != nil {
+			t.Fatal(err)
+		}
+		extra, ok := row["extra"].(map[string]any)
+		if !ok || extra["handle"] != json.Number("18446744073709551615") || row["score"] != float64(1) {
+			t.Fatal(row)
+		}
+		row["id"] = "chunk"
+		fields := (esoscommon.ChunkResults{}).GetFields([]map[string]any{row}, []string{"extra"})
+		if got, _ := fields["chunk"]["extra"].(map[string]any); got["handle"] != extra["handle"] {
+			t.Fatalf("projected extra lost the handle: %v", got)
+		}
+	}
+	for _, value := range []string{`{"extra":"{bad"}`, `{"extra":[]}`} {
+		var row esoscommon.ChunkSource
+		if err := json.Unmarshal([]byte(value), &row); err == nil {
+			t.Fatalf("accepted %s", value)
+		}
+	}
+	if _, _, err := esoscommon.CopyChunkFields(map[string]any{"extra": object}); err == nil {
+		t.Fatal("accepted text on write")
+	}
+}
+
+func TestUpdateByQueryResults(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+		ok     bool
+	}{
+		{200, `{"updated":0,"failures":[]}`, true},
+		{200, `{"updated":1,"timed_out":true}`, false},
+		{200, `{"updated":1,"version_conflicts":2}`, false},
+		{200, `{"updated":1,"failures":[{"cause":{"reason":"bad mapping"}}]}`, false},
+		{200, `{}`, false},
+		{200, `{"updated":`, false},
+		{503, `{"updated":1}`, false},
+	} {
+		err := esoscommon.UpdateChunksByQuery(t.Context(), func(r *http.Request) (*http.Response, error) {
+			if r.Method != http.MethodPost || r.URL.Path != "/ragflow_test/_update_by_query" {
+				t.Fatalf("unexpected request %s %s", r.Method, r.URL)
+			}
+			return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+		}, "ragflow_test", map[string]any{"term": map[string]any{"doc_id": "a"}}, map[string]any{"available_int": 1})
+		if (err == nil) != tc.ok {
+			t.Errorf("response %d %s: %v", tc.status, tc.body, err)
+		}
+	}
+}
+
+func TestChunkExtraSingleUpdate(t *testing.T) {
+	for _, tc := range []struct {
+		value any
+		want  string
+	}{
+		{map[string]any{"handle": uint64(1<<64 - 1)}, `{"handle":18446744073709551615}`},
+		{map[string]any{}, "{}"},
+		{nil, "{}"},
+	} {
+		fields, _, err := esoscommon.CopyChunkFields(map[string]any{"extra": tc.value})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := esoscommon.ChunkUpdate(fields, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var update struct {
+			Doc map[string]any `json:"doc"`
+		}
+		if err := json.Unmarshal(body, &update); err != nil || update.Doc["extra"] != tc.want {
+			t.Fatalf("update=%s err=%v", body, err)
+		}
+	}
+}
+
+func TestChunkExtraMappings(t *testing.T) {
+	for _, file := range []string{"mapping.json", "os_mapping.json"} {
+		body, err := esoscommon.BuildIndexTemplate("chunks", "ragflow_*", "", file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if body.Priority != 1 || body.Template["settings"] == nil {
+			t.Fatalf("%s: expected chunk settings and default priority 1", file)
+		}
+		props := body.Template["mappings"].(map[string]any)["properties"].(map[string]any)
+		if extra, _ := props["extra"].(map[string]any); extra["type"] != "text" || extra["index"] != false {
+			t.Errorf("%s: expected unindexed text, got %v", file, extra)
+		}
+		for _, key := range types.ChunkObjectColumns() {
+			if field, _ := props[key].(map[string]any); field["type"] != "object" || field["enabled"] != false {
+				t.Errorf("%s: %s mapping = %v", file, key, field)
+			}
+		}
+	}
+}
+
+func TestMetadataIndexTemplate(t *testing.T) {
+	body, err := esoscommon.BuildIndexTemplate("metadata", "ragflow_doc_meta_*", "doc_meta_es_mapping.json", "mapping.json", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapping := body.Template["mappings"].(map[string]any)
+	if body.Priority != 0 || mapping["dynamic"] != "runtime" {
+		t.Errorf("priority = %d, dynamic = %v", body.Priority, mapping["dynamic"])
+	}
+	props := mapping["properties"].(map[string]any)
+	for _, key := range types.ChunkObjectColumns() {
+		if _, ok := props[key]; ok {
+			t.Errorf("metadata template includes chunk column %q", key)
+		}
+	}
+}
+
+func TestChunkObjectColumns(t *testing.T) {
+	props := esoscommon.DefaultChunkMapping()["mappings"].(map[string]any)["properties"].(map[string]any)
+	for _, key := range types.ChunkObjectColumns() {
+		field, _ := props[key].(map[string]any)
+		if field["type"] != "object" || field["enabled"] != false {
+			t.Errorf("%s mapping = %v", key, field)
+		}
+		var src esoscommon.ChunkSource
+		if err := json.Unmarshal([]byte(`{"`+key+`":{"id":18446744073709551615}}`), &src); err != nil {
+			t.Fatal(err)
+		}
+		if v := src[key].(map[string]any)["id"]; v != json.Number("18446744073709551615") {
+			t.Errorf("%s.id = %v", key, v)
+		}
+		src["id"] = "chunk"
+		projected := (esoscommon.ChunkResults{}).GetFields([]map[string]any{src}, []string{key})
+		if obj, _ := projected["chunk"][key].(map[string]any); obj["id"] != json.Number("18446744073709551615") {
+			t.Errorf("projected %s = %#v", key, projected)
+		}
+		for _, query := range []map[string]any{nil, {"match_all": map[string]any{}}} {
+			body, err := esoscommon.ChunkUpdate(map[string]any{key: map[string]any{}}, query)
+			if err != nil || !strings.Contains(string(body), `"replace":["`+key+`"]`) {
+				t.Errorf("%s replacement: %s %v", key, body, err)
+			}
+		}
+	}
+}
+
+func TestChunkObjectWriteContract(t *testing.T) {
+	for _, key := range types.ChunkObjectColumns() {
+		for _, v := range []any{nil, map[string]any(nil), []any{1}, "note", json.RawMessage("null"), json.RawMessage("{"), 7, true} {
+			if _, _, err := esoscommon.CopyChunkFields(map[string]any{key: v}); err == nil {
+				t.Errorf("accepted %s=%#v", key, v)
+			}
+		}
+		for _, raw := range []string{`"note"`, `"{}"`, `[]`, `1`} {
+			var src esoscommon.ChunkSource
+			if err := json.Unmarshal([]byte(`{"`+key+`":`+raw+`}`), &src); err == nil {
+				t.Errorf("accepted source %s=%s", key, raw)
+			}
+		}
+		var src esoscommon.ChunkSource
+		if err := json.Unmarshal([]byte(`{"`+key+`":null}`), &src); err != nil {
+			t.Fatal(err)
+		}
+		if obj, _ := src[key].(map[string]any); obj == nil || len(obj) != 0 {
+			t.Errorf("clear lost: %#v", src)
+		}
+		for _, q := range []map[string]any{nil, {"match_all": map[string]any{}}} {
+			for _, v := range []any{nil, map[string]any(nil), "bad", []any{}} {
+				if _, err := esoscommon.ChunkUpdate(map[string]any{key: v, "available_int": 1}, q); err == nil {
+					t.Errorf("accepted invalid %q update %#v byQuery=%v", key, v, q != nil)
+				}
+			}
 		}
 	}
 }

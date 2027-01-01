@@ -54,6 +54,7 @@ function ArtifactForceGraph<TNodeValue = IArtifactGraphEntity>({
   data,
   show = true,
   onNodeClick,
+  onLinkClick,
   mapNodeToValue = defaultMapNodeToValue as (
     node: IArtifactGraphEntity,
   ) => TNodeValue,
@@ -118,6 +119,28 @@ function ArtifactForceGraph<TNodeValue = IArtifactGraphEntity>({
     [onNodeClick, mapNodeToValue],
   );
 
+  const handleLinkClick = useCallback(
+    (link: ArtifactGraphLink) => {
+      if (!onLinkClick) return;
+      const nodeID = (value: unknown): string => {
+        if (value && typeof value === 'object') {
+          const id = (value as { id?: string }).id;
+          return typeof id === 'string' ? id : '';
+        }
+        return typeof value === 'string' || typeof value === 'number'
+          ? String(value)
+          : '';
+      };
+      onLinkClick({
+        source: nodeID(link.source),
+        target: nodeID(link.target),
+        type: link.type,
+        source_chunk_ids: link.source_chunk_ids,
+      });
+    },
+    [onLinkClick],
+  );
+
   const nodeVal = useCallback(
     (node: ArtifactGraphNode) => node.__radius ?? MinNodeRadius,
     [],
@@ -138,7 +161,17 @@ function ArtifactForceGraph<TNodeValue = IArtifactGraphEntity>({
   return (
     <div
       ref={containerRef}
-      className={cn('relative flex-1 min-h-0 h-full', !show && 'hidden')}
+      // `min-w-0` + `overflow-hidden` are load-bearing. ForceGraph writes an
+      // explicit pixel width on its canvas, and a flex item's default
+      // `min-width: auto` takes its min-content width from that canvas — so
+      // without `min-w-0` the column cannot shrink and the canvas overflows
+      // over whatever sits beside it (the drift panel), swallowing its clicks.
+      // `overflow-hidden` keeps a canvas that has not been re-measured yet
+      // inside this box instead of over the neighbour.
+      className={cn(
+        'relative flex-1 min-h-0 h-full min-w-0 overflow-hidden',
+        !show && 'hidden',
+      )}
     >
       {hasDimensions && (
         <ForceGraph2D
@@ -151,9 +184,13 @@ function ArtifactForceGraph<TNodeValue = IArtifactGraphEntity>({
           nodeVal={nodeVal}
           cooldownTicks={100}
           nodeLabel={getEscapedNodeLabel}
-          autoPauseRedraw={false}
+          // Redraws are request-driven (engine ticks, pan/zoom, prop changes)
+          // rather than a permanent 60fps loop. With the loop left on, every page
+          // re-render plus a hot simulation kept the main thread painting and the
+          // page stopped answering clicks.
           onEngineStop={handleEngineStop}
           onNodeClick={handleNodeClick}
+          onLinkClick={onLinkClick ? handleLinkClick : undefined}
           onNodeHover={handleNodeHover}
           nodeCanvasObject={paintNode}
           nodeCanvasObjectMode={nodeCanvasObjectMode}

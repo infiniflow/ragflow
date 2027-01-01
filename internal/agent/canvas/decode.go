@@ -75,19 +75,12 @@ func DecodeFromDSL(dsl map[string]any) (*Canvas, error) {
 		if !ok {
 			continue
 		}
-		name, params, downstream, upstream := decodeComponentFields(comp)
-		if name == "" {
+		node := DecodeComponent(comp)
+		if node.Obj.ComponentName == "" {
 			return nil, fmt.Errorf("agent: component %q has empty component_name", cpnID)
 		}
-		c.Components[cpnID] = CanvasComponent{
-			DisplayName: displayNames[cpnID],
-			Obj: CanvasComponentObj{
-				ComponentName: name,
-				Params:        params,
-			},
-			Downstream: downstream,
-			Upstream:   upstream,
-		}
+		node.DisplayName = displayNames[cpnID]
+		c.Components[cpnID] = node
 	}
 	if len(c.Components) == 0 {
 		return nil, fmt.Errorf("agent: no components")
@@ -194,7 +187,7 @@ func EncodeHistory(history []map[string]any) []any {
 	return out
 }
 
-// EncodeMemory converts runtime tool-call memory back to Python's
+// EncodeMemory converts runtime tool-call memory back to the
 // [[user, assistant, summary], ...] DSL shape.
 func EncodeMemory(memory []map[string]any) []any {
 	out := make([]any, 0, len(memory))
@@ -204,42 +197,31 @@ func EncodeMemory(memory []map[string]any) []any {
 	return out
 }
 
-func decodeComponentFields(comp map[string]any) (name string, params map[string]any, downstream []string, upstream []string) {
-	if obj, ok := comp["obj"].(map[string]any); ok {
-		name, _ = obj["component_name"].(string)
-		if p, ok := obj["params"].(map[string]any); ok {
-			params = p
-		}
-		if ds, ok := obj["downstream"].([]any); ok {
-			downstream = decodeStringSlice(ds)
-		} else if ds, ok := obj["downstream"].([]string); ok {
-			downstream = ds
-		}
+// DecodeComponent reads a single component in nested or flat canvas form.
+func DecodeComponent(comp map[string]any) CanvasComponent {
+	obj, _ := comp["obj"].(map[string]any)
+	var node CanvasComponent
+	node.Obj.ComponentName, _ = obj["component_name"].(string)
+	if node.Obj.ComponentName == "" {
+		node.Obj.ComponentName, _ = comp["name"].(string)
 	}
-	if name == "" {
-		name, _ = comp["name"].(string)
+	node.Obj.Params, _ = obj["params"].(map[string]any)
+	if node.Obj.Params == nil {
+		node.Obj.Params, _ = comp["params"].(map[string]any)
 	}
-	if params == nil {
-		if p, ok := comp["params"].(map[string]any); ok {
-			params = p
-		}
+	node.Downstream = decodeStringSlice(obj["downstream"])
+	if len(node.Downstream) == 0 {
+		node.Downstream = decodeStringSlice(comp["downstream"])
 	}
-	if len(downstream) == 0 {
-		if ds, ok := comp["downstream"].([]any); ok {
-			downstream = decodeStringSlice(ds)
-		} else if ds, ok := comp["downstream"].([]string); ok {
-			downstream = ds
-		}
-	}
-	if us, ok := comp["upstream"].([]any); ok {
-		upstream = decodeStringSlice(us)
-	} else if us, ok := comp["upstream"].([]string); ok {
-		upstream = us
-	}
-	return
+	node.Upstream = decodeStringSlice(comp["upstream"])
+	return node
 }
 
-func decodeStringSlice(in []any) []string {
+func decodeStringSlice(raw any) []string {
+	if ids, ok := raw.([]string); ok {
+		return ids
+	}
+	in, _ := raw.([]any)
 	if len(in) == 0 {
 		return nil
 	}

@@ -19,6 +19,8 @@ package admin
 import (
 	"net/http"
 
+	"ragflow/internal/common"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -36,6 +38,7 @@ func NewRouter(handler *Handler) *Router {
 
 // Setup registers admin routes and returns the handler for the admin listener.
 func (r *Router) Setup(engine *gin.Engine) http.Handler {
+	engine.Use(common.RequestBodyLimitMiddleware(nil))
 	handler := SetupEERouter(engine)
 
 	// Healthz to get system health

@@ -14,6 +14,7 @@
  *  limitations under the License.
  */
 
+import { DataTableContent } from '@/components/data-table';
 import { EmptyType } from '@/components/empty/constant';
 import Empty from '@/components/empty/empty';
 import FileStatusBadge from '@/components/file-status-badge';
@@ -21,13 +22,6 @@ import { FileIcon } from '@/components/icon-font';
 import { RAGFlowAvatar } from '@/components/ragflow-avatar';
 import { Button } from '@/components/ui/button';
 import { RAGFlowPagination } from '@/components/ui/ragflow-pagination';
-import {
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
 import {
   Tooltip,
   TooltipContent,
@@ -45,7 +39,6 @@ import {
   ColumnFiltersState,
   Row,
   SortingState,
-  flexRender,
   getCoreRowModel,
   getFilteredRowModel,
   getPaginationRowModel,
@@ -191,7 +184,9 @@ export const getFileLogsTableColumns = (
       },
       cell: ({ row }) => (
         <div className="text-text-primary">
-          {formatDate(row.original.process_begin_at)}
+          {formatDate(
+            row.original.process_begin_time ?? row.original.process_begin_at,
+          )}
         </div>
       ),
     },
@@ -290,7 +285,9 @@ export const getDatasetLogsTableColumns = (
       },
       cell: ({ row }) => (
         <div className="text-text-primary">
-          {formatDate(row.original.process_begin_at)}
+          {formatDate(
+            row.original.process_begin_time ?? row.original.process_begin_at,
+          )}
         </div>
       ),
     },
@@ -383,7 +380,9 @@ const FileLogsTable: FC<FileLogsTableProps> = ({
       // The pipeline log reports the legacy "Scheduled" ("5") for an enqueued
       // run; render it like the file list's queue state instead.
       status: row.original.operation_status,
-      startDate: formatDate(row.original.process_begin_at),
+      startDate: formatDate(
+        row.original.process_begin_time ?? row.original.process_begin_at,
+      ),
       duration: formatSecondsToHumanReadable(
         row.original.process_duration || 0,
       ),
@@ -474,55 +473,16 @@ const FileLogsTable: FC<FileLogsTableProps> = ({
             />
           }
         >
-          <TableHeader>
-            {table.getHeaderGroups().map((headerGroup) => (
-              <TableRow key={headerGroup.id}>
-                {headerGroup.headers.map((header) => (
-                  <TableHead key={header.id}>
-                    {flexRender(
-                      header.column.columnDef.header,
-                      header.getContext(),
-                    )}
-                  </TableHead>
-                ))}
-              </TableRow>
-            ))}
-          </TableHeader>
-          <TableBody className="relative">
-            {table.getRowModel().rows?.length ? (
-              table.getRowModel().rows.map((row) => (
-                <TableRow
-                  key={row.id}
-                  data-state={row.getIsSelected() && 'selected'}
-                  className="group"
-                >
-                  {row.getVisibleCells().map((cell) => (
-                    <TableCell
-                      key={cell.id}
-                      className={cell.column.columnDef.meta?.cellClassName}
-                    >
-                      {flexRender(
-                        cell.column.columnDef.cell,
-                        cell.getContext(),
-                      )}
-                    </TableCell>
-                  ))}
-                </TableRow>
-              ))
-            ) : (
-              <TableRow>
-                <TableCell
-                  colSpan={columns.length}
-                  className="h-24 text-center"
-                >
-                  <Empty
-                    type={EmptyType.Data}
-                    text={tDatasetOverview('noData')}
-                  />
-                </TableCell>
-              </TableRow>
-            )}
-          </TableBody>
+          <DataTableContent
+            table={table}
+            columnsLength={columns.length}
+            bodyClassName="relative"
+            rowClassName="group"
+            emptyContent={
+              <Empty type={EmptyType.Data} text={tDatasetOverview('noData')} />
+            }
+            applyColumnCellClassName
+          />
         </PaginatedTableLayout>
       </div>
 

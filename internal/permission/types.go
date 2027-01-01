@@ -180,6 +180,7 @@ const (
 // independent facts: the resource tenant, creator, and permission owner need
 // not be the same identity.
 type Resource struct {
+	datasetID         string
 	rootFolder        bool
 	integrationItem   string
 	aclID             string // Optional resource ID used to look up grants.

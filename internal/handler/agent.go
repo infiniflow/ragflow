@@ -52,7 +52,7 @@ import (
 //
 // The full FileService also has UploadFile, but it is consumed by
 // the FileHandler (handler/file.go), not by any agent handler, so
-// the interface deliberately does NOT list it. (Code review CR1.)
+// the interface deliberately does NOT list it.
 type agentFileService interface {
 	DownloadAgentFile(ctx context.Context, location string) ([]byte, error)
 	// UploadInfos stores raw bytes in the per-user downloads bucket and
@@ -233,6 +233,10 @@ func (h *AgentHandler) ListAgents(c *gin.Context) {
 // with a safe message. Everything else becomes CodeDataError so the
 // front-end can surface the message verbatim.
 func mapAgentError(err error) (common.ErrorCode, string) {
+	var coded *common.CodedError
+	if errors.As(err, &coded) {
+		return coded.Code, coded.Message
+	}
 	if err == nil {
 		return common.CodeSuccess, ""
 	}
@@ -270,7 +274,7 @@ func (h *AgentHandler) CreateAgent(c *gin.Context) {
 		common.RespondError(c, errorCode, err.Error())
 		return
 	}
-	if !billingEnforceApps(c, user.ID) {
+	if !billingEnforceApps(c, activeRequestTenantID(c, user.ID)) {
 		return
 	}
 
@@ -445,6 +449,7 @@ func (h *AgentHandler) ListTemplates(c *gin.Context) {
 // @Success 200 {string} string "SSE: data: {...}\\n\\n"
 // @Router /api/v1/agents/{canvas_id}/run [post]
 func (h *AgentHandler) RunAgent(c *gin.Context) {
+	c.Request = c.Request.WithContext(permission.NewBotExecutionContext(c.Request.Context()))
 	common.StartOperationLog(c, "request_agent_run")
 	defer common.FinishOperationLog(c)
 
@@ -1088,14 +1093,62 @@ func userInputMeta(userInput any) []zap.Field {
 	return fields
 }
 
+// trackWaitingForUserEvent records the latest waiting_for_user event,
+// copying it so later loop iterations cannot mutate the stored event.
+func trackWaitingForUserEvent(ev canvas.RunEvent, current *canvas.RunEvent) *canvas.RunEvent {
+	if ev.Type == "waiting_for_user" {
+		copy := ev
+		return &copy
+	}
+	return current
+}
+
+// resolvePausedFinalAnswer selects the final non-streaming event.
+//
+// Message exports emit their file attachment descriptor on the
+// message_end event, while the waiting_for_user payload has no
+// attachment field. Preserve it so a paused run does not lose
+// the exported file link when we return the waiting event below.
+//
+// A paused run outranks message_end: return the waiting_for_user
+// event so its form fields reach the client. Accumulated content,
+// reference, usage and structured output are injected by the caller as usual.
+func resolvePausedFinalAnswer(waitingForUser, finalAns *canvas.RunEvent) (*canvas.RunEvent, any) {
+	var pausedAttachment any
+	if waitingForUser != nil && finalAns != nil && finalAns.Type == "message_end" {
+		var endData map[string]any
+		if json.Unmarshal([]byte(finalAns.Data), &endData) == nil {
+			pausedAttachment = endData["attachment"]
+		}
+	}
+	if waitingForUser != nil {
+		if waitingForUser.MessageID == "" && finalAns != nil {
+			waitingForUser.MessageID = finalAns.MessageID
+		}
+		if waitingForUser.SessionID == "" && finalAns != nil {
+			waitingForUser.SessionID = finalAns.SessionID
+		}
+		return waitingForUser, pausedAttachment
+	}
+	return finalAns, pausedAttachment
+}
+
+// applyPausedAttachment merges the paused run attachment into the response payload.
+func applyPausedAttachment(ansData map[string]any, pausedAttachment any) {
+	if pausedAttachment != nil {
+		ansData["attachment"] = pausedAttachment
+	}
+}
+
 // AgentChatCompletions POST /api/v1/agents/chat/completions
 //
 // Runs one agent turn and answers either with JSON (`stream: false`) or with an
 // SSE stream of `data: {...}` frames terminated by `data:[DONE]`. The streaming
 // branch clears the server write deadline first: http.Server.WriteTimeout bounds
 // the whole response rather than idle time, so a long agent run would otherwise
-// be cut off mid-stream (issue #21649).
+// be cut off mid-stream.
 func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
+	c.Request = c.Request.WithContext(permission.NewBotExecutionContext(c.Request.Context()))
 	common.StartOperationLog(c, "request_agent_chat_completion")
 	defer common.FinishOperationLog(c)
 
@@ -1267,10 +1320,9 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 		}
 		if !emitted {
 			// Canvas produced no events (e.g. empty query). Echo the
-			// session_id so the client can resume the conversation
-			// (fixes #15169). The [DONE] terminator must be emitted
-			// after this branch because the canvas never sends a
-			// "done" event on this path.
+			// session_id so the client can resume the conversation.
+			// The [DONE] terminator must be emitted after this branch
+			// because the canvas never sends a "done" event on this path.
 			common.Info("empty agent output - returning session_id",
 				zap.String("agent_id", req.AgentID),
 				zap.String("session_id", req.SessionID),
@@ -1304,7 +1356,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	// This path computes the whole answer before its first — and only — write,
 	// so it is bounded by http.Server.WriteTimeout just like the stream branch.
 	// Clear the deadline here too, otherwise a long agent run loses its JSON
-	// response with "write tcp ... i/o timeout" (issue #21649). Same reasoning
+	// response with "write tcp ... i/o timeout". Same reasoning
 	// as the non-stream branch of chat_session.go.
 	clearResponseWriteDeadline(c)
 	var fullContent string
@@ -1312,6 +1364,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	structuredOutput := map[string]any{}
 	var runUsage any
 	var finalAns *canvas.RunEvent
+	var waitingForUser *canvas.RunEvent
 	hasEvents := false
 	for ev := range events {
 		h.persistAgentToolInvocations(c.Request.Context(), req.AgentID, ev)
@@ -1362,6 +1415,11 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 			}
 		}
 
+		// Track "waiting_for_user": when a run pauses for user input, the
+		// response must surface that event (cpn_id/tips/inputs) instead of
+		// an earlier message_end or workflow_started event.
+		waitingForUser = trackWaitingForUserEvent(ev, waitingForUser)
+
 		// Select finalAns: prefer "message_end" event, skip
 		// "workflow_finished" (emitted last by the canvas but not the
 		// final answer), and fall back to the first non-terminal event.
@@ -1378,10 +1436,11 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 		}
 	}
 
+	finalAns, pausedAttachment := resolvePausedFinalAnswer(waitingForUser, finalAns)
+
 	if !hasEvents || finalAns == nil {
 		// Canvas produced no events (e.g. empty query). Echo the
-		// session_id so the client can resume the conversation
-		// (fixes #15169).
+		// session_id so the client can resume the conversation.
 		common.Info("empty agent output - returning session_id",
 			zap.String("agent_id", req.AgentID),
 			zap.String("session_id", req.SessionID),
@@ -1409,6 +1468,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	if len(structuredOutput) > 0 {
 		ansData["structured"] = structuredOutput
 	}
+	applyPausedAttachment(ansData, pausedAttachment)
 
 	result := gin.H{
 		"event":      finalAns.Type,

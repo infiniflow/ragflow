@@ -57,7 +57,7 @@ func chatStreamWithContext(ctx context.Context, chatModel *modelModule.ChatModel
 				case <-ctx.Done():
 					return ctx.Err()
 				}
-			}); err != nil {
+			}, modelModule.ModelCallTaskInteractiveChat); err != nil {
 			if errors.Is(err, errStreamDone) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return
 			}

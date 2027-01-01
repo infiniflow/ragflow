@@ -118,7 +118,6 @@ type ChatResponse struct {
 
 // TokenUsage holds token usage split for one LLM call. Consumed by
 // LLMBundle for accurate Langfuse reporting and run aggregation.
-// Mirrors Python's common.token_utils.usage_from_response() split.
 type TokenUsage struct {
 	PromptTokens     int `json:"prompt_tokens"  mapstructure:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"  mapstructure:"completion_tokens"`
@@ -197,6 +196,10 @@ type OCRFileResponse struct {
 	Warnings []string `json:"-"`
 }
 
+// FeatureTools marks a listed model as supporting tool calling. The model
+// settings page reads it from a listing's `features` to set `is_tools`.
+const FeatureTools = "is_tools"
+
 type ListModelResponse struct {
 	Name          string   `json:"name"`
 	ContextLength *int     `json:"context_length"`
@@ -210,6 +213,13 @@ type ListModelResponse struct {
 	MaxDimension       *int           `json:"max_dimension"`  // used by embedding models
 	MaxBatchSize       *int           `json:"max_batch_size"` // used by embedding models
 	Dimensions         []int          `json:"dimensions"`
+	// Features names the capabilities the provider's listing declares, such as
+	// FeatureTools. Empty means the listing does not say unless FeaturesDeclared is true.
+	Features []string `json:"features,omitempty"`
+	// FeaturesDeclared reports that the provider explicitly declared its feature
+	// support (for example supports_tools: false), so an empty Features slice
+	// overrides rather than inherits catalog tool/feature metadata during merge.
+	FeaturesDeclared bool `json:"-"`
 }
 
 type ParseFileResponse struct {
@@ -254,6 +264,9 @@ type NoulCriteria struct {
 	False any `json:"false,omitzero"`
 }
 
+// Choice asks one question whose answers are a fixed set of labels. Criteria
+// maps each label to the criteria that label must meet; the endpoint returns the
+// label it picks plus a probability per label.
 type Choice struct {
 	Instructions any `json:"instructions"`
 	Criteria     any `json:"criteria"`
@@ -284,11 +297,21 @@ func (q Score) MarshalJSON() ([]byte, error) {
 	}{Type: "score", question: question(q)})
 }
 
+// Box asks the endpoint to locate something in the state it is given.
+
 type Box struct {
-	Instructions any
+	Instructions any `json:"instructions"`
 }
 
 func (Box) isQuestion() {}
+
+func (q Box) MarshalJSON() ([]byte, error) {
+	type question Box
+	return json.Marshal(struct {
+		Type string `json:"type"`
+		question
+	}{Type: "box", question: question(q)})
+}
 
 type DecideRequest struct {
 	State     any                 `json:"state"`
@@ -299,13 +322,30 @@ type DecideRequest struct {
 const MaxDecisionQuestions = 16
 
 type DecisionAnswer struct {
-	Type          string             `json:"type"`
-	Noul          *float64           `json:"noul,omitempty"`
-	Choice        *string            `json:"choice,omitempty"`
-	Score         *float64           `json:"score,omitempty"`
+	Type string `json:"type"`
+	// Noul is the probability the question's statement holds, for a noul answer.
+	Noul *float64 `json:"noul,omitempty"`
+	// Choice is the label the endpoint picked, for a choice answer.
+	Choice *string `json:"choice,omitempty"`
+	// Score is the numeric answer, for a score answer.
+	Score *float64 `json:"score,omitempty"`
+	// Probabilities is the per-label distribution that ranks the labels. It is
+	// what a caller reads instead of guessing from Confidence: the winning label
+	// stays the same, but the margin between labels lives here.
 	Probabilities map[string]float64 `json:"probabilities,omitempty"`
-	Confidence    *float64           `json:"confidence,omitempty"`
-	Legend        map[string]string  `json:"legend,omitempty"`
+	// Confidence is the endpoint's own confidence in its answer. It is not the
+	// winning probability, so the two are reported separately.
+	Confidence *float64 `json:"confidence,omitempty"`
+	// Legend labels the scores of a score answer.
+	Legend map[string]string `json:"legend,omitempty"`
+}
+
+// ChosenLabel returns the choice label of one answer, if the answer is a choice.
+func (a DecisionAnswer) ChosenLabel() (string, bool) {
+	if a.Choice == nil || strings.TrimSpace(*a.Choice) == "" {
+		return "", false
+	}
+	return strings.TrimSpace(*a.Choice), true
 }
 
 type DecideResponse struct {
@@ -356,31 +396,38 @@ type URLSuffix struct {
 }
 
 type ChatConfig struct {
-	Stream           *bool
-	Vision           *bool
-	Thinking         *bool
-	MaxTokens        *int
-	Temperature      *float64
-	TopP             *float64
-	PresencePenalty  *float64
-	FrequencyPenalty *float64
-	DoSample         *bool
-	Stop             *[]string
-	ModelClass       *string
-	Effort           *string
-	Verbosity        *string
+	Stream            *bool
+	Vision            *bool
+	Thinking          *bool
+	MaxTokens         *int
+	Temperature       *float64
+	TopP              *float64
+	PresencePenalty   *float64
+	FrequencyPenalty  *float64
+	RepetitionPenalty *float64
+	DoSample          *bool
+	Stop              *[]string
+	ModelClass        *string
+	Effort            *string
+	Verbosity         *string
 	// RequireThinkingOff distinguishes an explicit off request from the default
 	// false Thinking value supplied when no preference was given.
 	RequireThinkingOff bool `json:"-"`
+	// PreferThinkingOff is a best-effort compiler preference; providers that cannot
+	// disable thinking or require adaptive thinking may ignore it.
+	PreferThinkingOff bool `json:"-"`
 	// JSONMode asks an OpenAI-compatible provider for a JSON object reply
 	// (`response_format: {"type": "json_object"}`). Knowledge compilation sets
 	// it so a prose reply does not fail JSON parsing. nil leaves the request
 	// without response_format, as the provider default.
-	JSONMode        *bool
-	Tools           interface{}               `json:"tools,omitempty"`
-	ToolChoice      *string                   `json:"tool_choice,omitempty"`
-	ToolChoiceValue any                       `json:"-"`
-	ToolCallsResult *[]map[string]interface{} `json:"-"`
+	JSONMode *bool
+	// JSONResponseMode records whether a JSON reply may be an object or array.
+	// It is consumed by model-cache validation and does not alter driver options.
+	JSONResponseMode JSONResponseMode          `json:"-"`
+	Tools            interface{}               `json:"tools,omitempty"`
+	ToolChoice       *string                   `json:"tool_choice,omitempty"`
+	ToolChoiceValue  any                       `json:"-"`
+	ToolCallsResult  *[]map[string]interface{} `json:"-"`
 	// UsageResult receives the token usage extracted from the final
 	// streaming chunk when stream_options.include_usage is true.
 	// The ChatStreamlyWithSender driver writes to this pointer (if
@@ -400,10 +447,11 @@ type EmbedRequest struct {
 	Images [][]byte // for image
 	Urls   []string // for image
 	// Query selects the query-side encoding for providers that embed queries
-	// and documents differently (Python's LLMBundle.encode_queries vs encode):
+	// and documents differently:
 	// Cohere/Bedrock-Cohere input_type=search_query, Voyage input_type=query,
 	// Jina task=retrieval.query, NVIDIA input_type=query, DashScope
-	// text_type=query. Providers without an asymmetric mode ignore it.
+	// text_type=query, Gemini task_type=RETRIEVAL_QUERY. Providers without an
+	// asymmetric mode ignore it.
 	Query bool
 }
 
@@ -934,8 +982,7 @@ type ToolConfig struct {
 	ToolCallSession ToolCallSession // session that executes tool calls
 	// TerminalTools names tools whose successful result is already the final
 	// answer. When a round executes one of them, the loop stops and returns
-	// that result instead of feeding it back for another model round. Mirrors
-	// Python's chat_mdl.terminal_tools short-circuit (chat_model.py:619-627).
+	// that result instead of feeding it back for another model round.
 	// Empty disables the short-circuit (existing behaviour).
 	TerminalTools map[string]struct{}
 }
@@ -981,7 +1028,7 @@ func (m *ChatModel) Info() *ModelInfo {
 }
 
 // ChatWithMessages sends a non-streaming chat request through the model wrapper.
-func (m *ChatModel) ChatWithMessages(ctx context.Context, messages []Message, config *ChatConfig, usage *common.ModelUsage) (*ChatResponse, error) {
+func (m *ChatModel) ChatWithMessages(ctx context.Context, messages []Message, config *ChatConfig, usage *common.ModelUsage, tasks ...ModelCallTask) (*ChatResponse, error) {
 	if m == nil || m.ModelDriver == nil {
 		return nil, errors.New("chat model: driver is nil")
 	}
@@ -993,11 +1040,35 @@ func (m *ChatModel) ChatWithMessages(ctx context.Context, messages []Message, co
 	if m.ModelName != nil {
 		modelName = *m.ModelName
 	}
-	return m.ModelDriver.ChatWithMessages(ctx, modelName, messages, m.APIConfig, config, usageFor(m.info, usage))
+	modelUsage := usageFor(m.info, usage)
+	cache := modelCacheForTask(resolveModelCallTask(tasks))
+	if cache == nil || !cache.Enabled() {
+		return m.ModelDriver.ChatWithMessages(ctx, modelName, messages, m.APIConfig, config, modelUsage)
+	}
+	clearProviderUsage(modelUsage)
+	scope := chatModelCacheScope("chat", modelName, m.ModelDriver, m.APIConfig, m.info, m.ModelID)
+	driverMessages := cloneMessages(messages)
+	driverConfig := cloneChatConfig(config)
+	driverAPIConfig := cloneAPIConfig(m.APIConfig)
+	driverUsage := cloneModelUsage(modelUsage)
+	response, cacheHit, loaded, err := cache.doChat(ctx, scope, messages, config, func(loadCtx context.Context) (*ChatResponse, *ChatConfig, *common.ModelUsage, error) {
+		response, err := m.ModelDriver.ChatWithMessages(loadCtx, modelName, driverMessages, driverAPIConfig, driverConfig, driverUsage)
+		return response, driverConfig, driverUsage, err
+	})
+	if loaded != nil {
+		copyChatConfigOutputs(config, loaded.config)
+		if modelUsage != nil && loaded.usage != nil {
+			*modelUsage = *loaded.usage
+		}
+	}
+	if cacheHit {
+		clearProviderUsage(modelUsage)
+	}
+	return response, err
 }
 
 // ChatStreamlyWithSender streams chat deltas through sender.
-func (m *ChatModel) ChatStreamlyWithSender(ctx context.Context, messages []Message, config *ChatConfig, usage *common.ModelUsage, sender func(*string, *string) error) error {
+func (m *ChatModel) ChatStreamlyWithSender(ctx context.Context, messages []Message, config *ChatConfig, usage *common.ModelUsage, sender func(*string, *string) error, tasks ...ModelCallTask) error {
 	if m == nil || m.ModelDriver == nil {
 		return errors.New("chat model: driver is nil")
 	}
@@ -1009,7 +1080,20 @@ func (m *ChatModel) ChatStreamlyWithSender(ctx context.Context, messages []Messa
 	if m.ModelName != nil {
 		modelName = *m.ModelName
 	}
-	return m.ModelDriver.ChatStreamlyWithSender(ctx, modelName, messages, m.APIConfig, config, usageFor(m.info, usage), sender)
+	modelUsage := usageFor(m.info, usage)
+	cache := modelCacheForTask(resolveModelCallTask(tasks))
+	if cache == nil || !cache.Enabled() {
+		return m.ModelDriver.ChatStreamlyWithSender(ctx, modelName, messages, m.APIConfig, config, modelUsage, sender)
+	}
+	clearProviderUsage(modelUsage)
+	scope := chatModelCacheScope("chat-stream", modelName, m.ModelDriver, m.APIConfig, m.info, m.ModelID)
+	cacheHit, err := cache.doChatStream(ctx, scope, messages, config, sender, func(loadCtx context.Context, streamSender func(*string, *string) error) error {
+		return m.ModelDriver.ChatStreamlyWithSender(loadCtx, modelName, messages, m.APIConfig, config, modelUsage, streamSender)
+	})
+	if cacheHit {
+		clearProviderUsage(modelUsage)
+	}
+	return err
 }
 
 func (m *ChatModel) withDefaults(config *ChatConfig) *ChatConfig {
@@ -1040,7 +1124,6 @@ func (m *ChatModel) validateMaxOutput(config *ChatConfig) error {
 }
 
 // BindTools registers tools for the ChatModel to call.
-// Mirrors Python's Base.bind_tools() in rag/llm/chat_model.py.
 func (cm *ChatModel) BindTools(session ToolCallSession, tools interface{}) {
 	// Serialize tools to JSON if it's a list/map.
 	toolsJSON := ""
@@ -1064,8 +1147,7 @@ func (cm *ChatModel) BindTools(session ToolCallSession, tools interface{}) {
 
 // SetTerminalTools marks the named tools as terminal: once one executes
 // successfully, the tool loop stops and returns its result as the final answer
-// rather than re-invoking the model. Mirrors Python
-// `chat_mdl.mdl.terminal_tools = {...}`. Call after BindTools.
+// rather than re-invoking the model. Call after BindTools.
 func (cm *ChatModel) SetTerminalTools(names ...string) {
 	if cm.ToolConfig == nil {
 		return

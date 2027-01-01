@@ -36,6 +36,7 @@ import (
 var htmlImageProcessingBudget = 60 * time.Second
 
 type HTMLParser struct {
+	charsetLanguage
 	RemoveHeaderFooter bool
 	RemoveTOC          bool
 	textOnly           bool
@@ -54,9 +55,9 @@ func (p *HTMLParser) String() string {
 	return "HTMLParser"
 }
 
-// ConfigureFromSetup reads the HTML family setup map. Mirrors the
-// Python parser.py HTML setup keys: remove_header_footer (pre-parse
-// tag strip) and remove_toc (post-parse text heuristic).
+// ConfigureFromSetup reads the HTML family setup keys:
+// remove_header_footer (pre-parse tag strip) and remove_toc (post-parse
+// text heuristic).
 func (p *HTMLParser) ConfigureFromSetup(setup map[string]any) {
 	if p == nil || setup == nil {
 		return
@@ -73,13 +74,11 @@ func (p *HTMLParser) ConfigureFromSetup(setup map[string]any) {
 // and independent image items for valid inline image payloads.
 func (p *HTMLParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
 	// x/net/html assumes UTF-8 input, so a GBK/Big5/Shift-JIS page would
-	// otherwise surface as U+FFFD mojibake. Decode first, mirroring the
-	// Python dataflow path (RAGFlowHtmlParser decodes the blob via
-	// rag.nlp.find_codec before parsing). See decodeHTMLToUTF8.
-	data, encName := decodeHTMLToUTF8(data)
+	// otherwise surface as U+FFFD mojibake. Decode to UTF-8 before parsing;
+	// see decodeHTMLToUTF8.
+	data, encName := decodeHTMLToUTF8(data, p.language)
 	// remove_header_footer: pre-parse strip of <header>/<footer> tags
-	// and ARIA role=banner/contentinfo elements (mirrors Python
-	// parser.py:1083-1084 remove_header_footer_html_blob).
+	// and ARIA role=banner/contentinfo elements.
 	if p.RemoveHeaderFooter {
 		cleaned, err := stripHTMLHeaderFooter(data)
 		if err != nil {
@@ -118,8 +117,7 @@ func (p *HTMLParser) ParseWithResult(ctx context.Context, filename string, data 
 	if err := ctx.Err(); err != nil {
 		return ParseResult{Err: err}
 	}
-	// remove_toc: post-parse text heuristic (mirrors Python
-	// parser.py:1087-1088 remove_toc → remove_contents_table).
+	// remove_toc: post-parse text heuristic to drop table-of-contents items.
 	if p.RemoveTOC {
 		items = removeContentsTable(items, isEnglishItems(items))
 	}
@@ -143,8 +141,8 @@ func (p *HTMLParser) ParseWithResult(ctx context.Context, filename string, data 
 
 // decodeHTMLToUTF8 converts non-UTF-8 HTML bytes to UTF-8 and reports the
 // encoding label used. It delegates to the shared DecodeToUTF8 helper.
-func decodeHTMLToUTF8(data []byte) ([]byte, string) {
-	return charset.DecodeToUTF8(data, "text/html")
+func decodeHTMLToUTF8(data []byte, language string) ([]byte, string) {
+	return charset.DecodeToUTF8(data, "text/html", language)
 }
 
 type htmlWalkState struct {
@@ -174,6 +172,7 @@ type htmlWalkState struct {
 	// skipImages drops every image source before resolution. Text-only
 	// callers use it when no run media cache is available.
 	skipImages   bool
+	parseTable   func(string) (*entity.TableData, error)
 	resolveMedia func(string) (*entity.MediaRef, bool)
 	resolveImage func(string) (string, bool)
 	err          error
@@ -401,8 +400,8 @@ func walkHTMLBlocksWithState(root *html.Node, out *[]map[string]any, state *html
 }
 
 // renderTableHTML serializes a <table> node back to its outer HTML markup
-// (tags preserved), mirroring Python's HtmlParser which keeps the full
-// <table>…</table> string as the section text. This preserves row/column
+// (tags preserved) so the full <table>…</table> string is kept as the
+// section text. This preserves row/column
 // structure for embedding, retrieval, and LLM rendering, instead of
 // flattening cells into a single text blob. It is used both for top-level
 // tables (walkHTMLBlocks) and for tables reached via the leaf-text extractor
@@ -671,13 +670,15 @@ func emitHTMLTable(n *html.Node, out *[]map[string]any, state *htmlWalkState) {
 	if strings.TrimSpace(markup) == "" {
 		return
 	}
-	// Emit the structured TableData contract so the chunker reads rows
-	// directly instead of re-parsing markup. ParseTableHTML mirrors the
-	// legacy chunker extraction, so the recovered rows/caption are identical
-	// to what the old HTML path produced. html.Parse (used by ParseTableHTML)
-	// is infallible, so the parse always yields a non-nil TableData and no
-	// legacy HTML `text` is kept.
-	td, _ := tableutil.ParseTableHTML(markup)
+	parseTable := state.parseTable
+	if parseTable == nil {
+		parseTable = tableutil.ParseTableHTML
+	}
+	td, err := parseTable(markup)
+	if err != nil {
+		state.err = err
+		return
+	}
 	table := map[string]any{
 		"doc_type_kwd": "table",
 		"table":        td,
@@ -698,51 +699,31 @@ func htmlTableImages(table *html.Node, state *htmlWalkState) []htmlTableImage {
 	var images []htmlTableImage
 	rowCount := 0
 	columnCounts := make(map[int]int)
-	var walk func(node *html.Node, row, column int)
-	walk = func(node *html.Node, row, column int) {
+	var walk func(node *html.Node, row, column int, nested bool)
+	walk = func(node *html.Node, row, column int, nested bool) {
 		if state.err != nil {
 			return
 		}
 		if node.Type == html.ElementNode {
 			switch node.Data {
+			case "table":
+				// ParseTableHTML folds nested tables into their enclosing cell.
+				// Keep finding images there without advancing the outer grid.
+				nested = node != table
 			case "tr":
-				rowCount++
-				row = rowCount
-				column = 0
+				if !nested {
+					rowCount++
+					row = rowCount
+					column = 0
+				}
 			case "td", "th":
-				columnCounts[row]++
-				column = columnCounts[row]
+				if !nested {
+					columnCounts[row]++
+					column = columnCounts[row]
+				}
 			case "img":
-				src := htmlAttribute(node, "src")
-				normalized, ref, ok := state.imageSource(src)
-				if !ok {
-					if state.err != nil {
-						return
-					}
-					if state.resolveImage != nil || state.resolveMedia != nil || state.skipImages {
-						// ParseTableHTML's cellText ignores <img>, so replace
-						// an unresolved table image with its Markdown reference.
-						alt := htmlAttribute(node, "alt")
-						replacement := alt
-						if shouldPreserveImageReference(src) {
-							replacement = "![" + alt + "](" + src + ")"
-						}
-						node.Type, node.Data, node.Attr = html.TextNode, replacement, nil
-					} else if media.IsDataImageSource(src) {
-						removeHTMLImageSource(node)
-					}
-				} else {
-					images = append(images, htmlTableImage{
-						src:    normalized,
-						ref:    ref,
-						alt:    htmlAttribute(node, "alt"),
-						row:    row,
-						column: column,
-					})
-					// The image is emitted as its own item below, so leave its
-					// alt text and table cell in the markup without duplicating
-					// the (potentially large) data URI.
-					removeHTMLImageSource(node)
+				if image, ok := state.resolveTableImage(node, row, column); ok {
+					images = append(images, image)
 				}
 			}
 		}
@@ -750,11 +731,38 @@ func htmlTableImages(table *html.Node, state *htmlWalkState) []htmlTableImage {
 			if state.err != nil {
 				return
 			}
-			walk(child, row, column)
+			walk(child, row, column, nested)
 		}
 	}
-	walk(table, 0, 0)
+	walk(table, 0, 0, false)
 	return images
+}
+
+func (s *htmlWalkState) resolveTableImage(node *html.Node, row, column int) (htmlTableImage, bool) {
+	src := htmlAttribute(node, "src")
+	normalized, ref, ok := s.imageSource(src)
+	if s.err != nil {
+		return htmlTableImage{}, false
+	}
+	alt := htmlAttribute(node, "alt")
+	if ok {
+		// The image is emitted separately. Leave its alt text in the markup
+		// without duplicating the (potentially large) data URI.
+		removeHTMLImageSource(node)
+		return htmlTableImage{src: normalized, ref: ref, alt: alt, row: row, column: column}, true
+	}
+	if s.resolveImage != nil || s.resolveMedia != nil || s.skipImages {
+		// ParseTableHTML's cellText ignores <img>, so replace an unresolved
+		// table image with its Markdown reference.
+		replacement := alt
+		if shouldPreserveImageReference(src) {
+			replacement = "![" + alt + "](" + src + ")"
+		}
+		node.Type, node.Data, node.Attr = html.TextNode, replacement, nil
+	} else if media.IsDataImageSource(src) {
+		removeHTMLImageSource(node)
+	}
+	return htmlTableImage{}, false
 }
 
 func removeHTMLImageSource(n *html.Node) {

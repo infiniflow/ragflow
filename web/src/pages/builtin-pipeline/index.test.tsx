@@ -55,12 +55,6 @@ jest.mock('@/hooks/use-agent-request', () => ({
   }),
 }));
 
-jest.mock('@/layouts/components/app-sidebar/use-sidebar-collapse', () => ({
-  useSidebarCollapse: () => ({
-    setCollapsed: mockSetPrimarySidebarCollapsed,
-  }),
-}));
-
 jest.mock('@/components/truncated-text', () => ({
   TruncatedText: MockTruncatedText,
 }));

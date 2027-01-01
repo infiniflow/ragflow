@@ -31,6 +31,7 @@ import (
 	"ragflow/internal/agent/runtime"
 	clog "ragflow/internal/common"
 	enginetypes "ragflow/internal/engine/types"
+	entitymodels "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/ingestion/component/knowledge_compiler/mindmap"
@@ -123,6 +124,16 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	cacheBefore := entitymodels.SnapshotModelCacheStats()
+	defer func() {
+		delta := entitymodels.SnapshotModelCacheStats().Sub(cacheBefore)
+		if delta.Hits+delta.Misses+delta.Writes+delta.WriteErrors+delta.LookupErrors > 0 {
+			clog.Info("knowledge_compiler: model cache stats",
+				zap.Int64("hits", delta.Hits), zap.Int64("misses", delta.Misses),
+				zap.Int64("writes", delta.Writes), zap.Int64("write_errors", delta.WriteErrors),
+				zap.Int64("lookup_errors", delta.LookupErrors), zap.Int64("evictions", delta.Evictions))
+		}
+	}()
 	param := c.Param
 	// Resolve the run-level tenant scope from the shared CanvasState.Globals
 	// bag first (seeded by the pipeline at run start), falling back to the
@@ -140,13 +151,13 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 		datasetID = globals.GlobalOrInput(ctx, inputs, "kb_id", "")
 	}
 
-	// Resolve the compilation template spec(s). Priority:
-	// compilation_template_id > compilation_template_group_id. The variant is
-	// derived from each template's kind (see common.KindToVariant), not from
-	// the DSL.
+	// Resolve the compilation template spec(s) and narrow their field types.
+	// Priority: builtin_compiler_id > compilation_template_id >
+	// compilation_template_group_id. The variant is derived from each
+	// template's kind (see common.KindToVariant), not from the DSL.
 	specs, err := resolveTemplateSpecs(ctx, db, tenantID, param)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", common.ErrConfigUnavailable, err)
 	}
 
 	for _, spec := range specs {
@@ -190,14 +201,22 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 		specParam.Variant = variant
 		specParam.TemplateID = spec.ID
 		specParam.TemplateConfig = spec.Config
-		overlayTemplateConfig(&specParam, spec.Config)
+		if err := overlayTemplateConfig(&specParam, spec.Config); err != nil {
+			return nil, err
+		}
 		if specParam.EmbeddingModel == "" {
 			specParam.EmbeddingModel = datasetEmbeddingModelFromContext(ctx)
 		}
 
 		deps, err := common.ResolveDeps(ctx, tenantID, specParam.LLMID, specParam.EmbeddingModel)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %w", common.ErrConfigUnavailable, err)
+		}
+		if store := common.MapCheckpointStoreFromContext(ctx); store != nil {
+			deps.MapCheckpoints = store
+		}
+		if specParam.MapCheckpointAttempt > 0 {
+			deps.MapCheckpointAttempt = specParam.MapCheckpointAttempt
 		}
 		deps.Chat = common.WithChatSettings(deps.Chat, specParam.ChatSettings)
 		if maxTokens := specParam.ChatSettings.MaxTokens; maxTokens != nil && (deps.ModelMaxOutput <= 0 || *maxTokens < deps.ModelMaxOutput) {
@@ -252,6 +271,10 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 				o.Products[i].Meta = map[string]any{}
 			}
 			o.Products[i].Meta["compilation_template_ids"] = []string{spec.ID}
+			// The effective model version: what a reader needs to tell a
+			// currently-valid assertion from one the published model no longer
+			// supports. 0 = never published (the working config was in force).
+			o.Products[i].Meta["compilation_template_version"] = spec.Version
 			o.Products[i].Kind = spec.Kind
 			o.Products[i].TemplateID = spec.ID
 			o.Products[i].Variant = variant
@@ -270,10 +293,31 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 	// are retrieved by the same queries, so they tokenize with the dataset
 	// language the Tokenizer component uses.
 	language := globals.GlobalOrInput(ctx, inputs, "lang", "English")
-	compiled, err := productsToChunkDocs(out.Products, language)
-	if err != nil {
-		return nil, err
+	if param.EmitCompiledProducts {
+		result := mergeChunks(inputs, nil)
+		products := make([]any, 0, len(out.Products))
+		for _, p := range out.Products {
+			entry := map[string]any{"content": p.Content}
+			if ids := common.MetaStringSlice(p.Meta, "source_chunk_ids"); len(ids) > 0 {
+				entry["source_chunk_ids"] = ids
+			}
+			products = append(products, entry)
+		}
+		result["compiled_products"] = products
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		(progress.Window{Span: 1}).Report(ctx, 1)
+		return result, nil
 	}
+	// Convert the compiled products into chunk-aligned docs (matching
+	// conf/infinity_mapping.json) and merge them into the upstream input
+	// chunks. The component stays DB-independent and no longer routes through a
+	// separate writer seam: its output is plain chunks.
+	// Compiled rows share the dataset's chunk table with the parsed chunks and
+	// are retrieved by the same queries, so they tokenize with the dataset
+	// language the Tokenizer component uses.
+	compiled := productsToChunkDocs(out.Products, language)
 	// Per-doc telemetry: confirm how many compiled rows (and specifically
 	// wiki_page wiki sections vs pages) this single document produced, so a
 	// missing dataset-level wiki_page can be traced to "never generated" vs
@@ -339,10 +383,33 @@ func wikiActiveStateValues(states []common.WikiMapActiveState) []map[string]any 
 }
 
 // resolveTemplateSpecs resolves the configured compilation template spec(s) to
-// their TemplateInfo rows. Priority: compilation_template_id >
-// compilation_template_group_id. The group path resolves the group to its
-// child template ids and then loads each template.
+// their TemplateInfo rows, then narrows their entity/relation field types to the
+// ones this run asked for. Priority: builtin_compiler_id >
+// compilation_template_id > compilation_template_group_id. The builtin path
+// resolves against the shipped compiler definitions only; the group path
+// resolves the group to its child template ids and then loads each template.
 func resolveTemplateSpecs(ctx context.Context, db *gorm.DB, tenantID string, param common.Param) ([]common.TemplateInfo, error) {
+	specs, err := loadTemplateSpecs(ctx, db, tenantID, param)
+	if err != nil {
+		return nil, err
+	}
+	return narrowSpecs(specs, param)
+}
+
+// loadTemplateSpecs dispatches on the configured selector. It is separate from
+// resolveTemplateSpecs so the narrowing step runs on every selector path
+// instead of being repeated in each branch.
+func loadTemplateSpecs(ctx context.Context, db *gorm.DB, tenantID string, param common.Param) ([]common.TemplateInfo, error) {
+	if param.ResolvedTemplate != nil {
+		return []common.TemplateInfo{*param.ResolvedTemplate}, nil
+	}
+	if param.BuiltinCompilerID != "" {
+		info, err := common.ResolveBuiltinCompiler(ctx, param.BuiltinCompilerID)
+		if err != nil {
+			return nil, err
+		}
+		return []common.TemplateInfo{info}, nil
+	}
 	if param.CompilationTemplateID != "" {
 		info, err := common.ResolveTemplate(ctx, db, tenantID, param.CompilationTemplateID)
 		if err != nil {
@@ -365,18 +432,40 @@ func resolveTemplateSpecs(ctx context.Context, db *gorm.DB, tenantID string, par
 		}
 		return specs, nil
 	}
-	return nil, fmt.Errorf("knowledge_compiler: one of compilation_template_id or compilation_template_group_id is required")
+	return nil, fmt.Errorf("knowledge_compiler: one of builtin_compiler_id, compilation_template_id or compilation_template_group_id is required")
+}
+
+// narrowSpecs applies the per-run fields / relation_fields narrowing to each
+// resolved template config. The narrowed config is what the variant receives as
+// parser_config and what the scalar overlay reads, so one pass here covers both.
+func narrowSpecs(specs []common.TemplateInfo, param common.Param) ([]common.TemplateInfo, error) {
+	if param.Fields == nil && param.RelationFields == nil {
+		return specs, nil
+	}
+	out := make([]common.TemplateInfo, 0, len(specs))
+	for _, spec := range specs {
+		cfg, err := structure.FilterConfigFields(spec.Config, param.Fields, param.RelationFields)
+		if err != nil {
+			return nil, fmt.Errorf("knowledge_compiler: template %q: %w", spec.ID, err)
+		}
+		spec.Config = cfg
+		out = append(out, spec)
+	}
+	return out, nil
 }
 
 // overlayTemplateConfig layers scalar fields from the resolved template config
 // (the template "content") onto the param. For self-documenting defaults
-// (language, similarity_threshold, max_workers, enable_historical_dedup) the
-// config value wins when the param is unset. For llm_id / embedding_model, the
-// caller's per-call override always wins; the config only fills them in when
-// the caller left them empty.
-func overlayTemplateConfig(param *common.Param, cfg map[string]any) {
+// (language, similarity_threshold, enable_historical_dedup) the config value
+// wins when the param is unset. For llm_id / embedding_model, the caller's
+// per-call override always wins; the config only fills them in when the caller
+// left them empty.
+//
+// Wiki mode is a single boolean: entity mode = no plan (false), topic mode =
+// plan (true). The template's `mode` field maps onto Plan.
+func overlayTemplateConfig(param *common.Param, cfg map[string]any) error {
 	if cfg == nil {
-		return
+		return nil
 	}
 	if v, ok := cfg["language"].(string); ok && v != "" {
 		param.Language = v
@@ -384,20 +473,14 @@ func overlayTemplateConfig(param *common.Param, cfg map[string]any) {
 	if v, ok := cfg["similarity_threshold"].(float64); ok && v > 0 {
 		param.SimilarityThreshold = v
 	}
-	if v, ok := cfg["max_workers"].(float64); ok && int(v) > 0 {
-		param.MaxWorkers = int(v)
-	}
 	if v, ok := cfg["enable_historical_dedup"].(bool); ok {
 		param.EnableHistoricalDedup = v
 	}
-	if param.Plan == nil {
-		if v, ok := cfg["no_plan"].(bool); ok && v {
-			disabled := false
-			param.Plan = &disabled
-		} else if v, ok := cfg["plan"].(bool); ok {
-			param.Plan = &v
-		}
+	modePlan, err := templateModePlan(cfg)
+	if err != nil {
+		return err
 	}
+	param.Plan = modePlan
 	// llm_id / embedding_model are optional per-call overrides documented on
 	// Invoke. The template config supplies defaults, so only apply them when
 	// the caller has not already provided an explicit value (the caller wins).
@@ -406,6 +489,28 @@ func overlayTemplateConfig(param *common.Param, cfg map[string]any) {
 	}
 	if v, ok := cfg["embedding_model"].(string); ok && v != "" && param.EmbeddingModel == "" {
 		param.EmbeddingModel = v
+	}
+	return nil
+}
+
+// templateModePlan maps the template's `mode` (entity/topic) onto the plan
+// boolean. Absent or empty mode means no plan (entity).
+func templateModePlan(cfg map[string]any) (bool, error) {
+	raw, ok := cfg["mode"]
+	if !ok || raw == nil {
+		return false, nil
+	}
+	value, isString := raw.(string)
+	if !isString {
+		return false, fmt.Errorf("knowledge_compiler: template mode must be a string")
+	}
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", "entity":
+		return false, nil
+	case "topic":
+		return true, nil
+	default:
+		return false, fmt.Errorf("knowledge_compiler: unsupported wiki mode %q (expected entity or topic)", value)
 	}
 }
 
@@ -422,7 +527,7 @@ func kindOrVariant(p common.Product) string {
 // schema.ChunkDoc values aligned to conf/infinity_mapping.json. Product.Meta is
 // not persisted: only engine columns are written, because Infinity rejects an
 // insert naming an unknown column.
-func productsToChunkDocs(products []common.Product, language string) ([]schema.ChunkDoc, error) {
+func productsToChunkDocs(products []common.Product, language string) []schema.ChunkDoc {
 	tok := tokenizer.New(language)
 	docs := make([]schema.ChunkDoc, 0, len(products))
 	for _, p := range products {
@@ -454,80 +559,64 @@ func productsToChunkDocs(products []common.Product, language string) ([]schema.C
 			}
 		}
 		// Common identity columns.
-		if err := doc.SetExtraValue("id", p.ID); err != nil {
-			return nil, err
-		}
+		doc.ID = p.ID
 		if p.DocID != "" {
-			if err := doc.SetExtraValue("doc_id", p.DocID); err != nil {
-				return nil, err
-			}
+			doc.SetField("doc_id", p.DocID)
 		}
 		compileKWD := enginetypes.CanonicalCompilationKind(kindOrVariant(p))
-		if err := doc.SetExtraValue("compile_kwd", compileKWD); err != nil {
-			return nil, err
-		}
+		doc.SetField("compile_kwd", compileKWD)
 		// scope_kwd marks doc/dataset-level rows (B8/O1=B). A doc-level compiled
 		// product is always a per-document (scope="doc") input to the dataset-level
 		// merge; the consumer rewrites dataset-level rows with scope_kwd="dataset".
 		// This is the dataset-level writer-layer discriminator, not a doc-level
 		// compile-internal concern.
-		if err := doc.SetExtraValue("scope_kwd", "doc"); err != nil {
-			return nil, err
-		}
+		doc.SetField("scope_kwd", "doc")
 		if p.ParentID != "" {
-			if err := doc.SetExtraValue("parent_kwd", p.ParentID); err != nil {
-				return nil, err
-			}
+			doc.SetField("parent_kwd", p.ParentID)
 		}
 		if len(p.Vector) > 0 {
-			if err := doc.SetExtraValue(clog.VectorColumnName(len(p.Vector)), p.Vector); err != nil {
-				return nil, err
-			}
+			doc.SetField(clog.VectorColumnName(len(p.Vector)), p.Vector)
 		}
 		// Provenance columns shared by all compiled rows.
 		if ids := common.MetaStringSlice(p.Meta, "source_chunk_ids"); len(ids) > 0 {
-			if err := doc.SetExtraValue("source_chunk_ids", ids); err != nil {
-				return nil, err
-			}
+			doc.SetField("source_chunk_ids", ids)
 		}
 		if ids := common.MetaStringSlice(p.Meta, "source_doc_ids"); len(ids) > 0 {
-			if err := doc.SetExtraValue("source_doc_ids", ids); err != nil {
-				return nil, err
-			}
+			doc.SetField("source_doc_ids", ids)
 		}
 		// compilation_template_ids: the resolved template ids that produced
 		// this row ( stamps one per row from the active template; the
 		// document-structure endpoint groups rows by this column).
 		if ids := common.MetaStringSlice(p.Meta, "compilation_template_ids"); len(ids) > 0 {
-			if err := doc.SetExtraValue("compilation_template_ids", ids); err != nil {
-				return nil, err
-			}
+			doc.SetField("compilation_template_ids", ids)
+		}
+		// compilation_template_version_int: the published model version that
+		// produced this row. Left unwritten for version 0 (never published), so
+		// "unversioned" is one state everywhere downstream rather than two.
+		if v, ok := common.MetaInt(p.Meta, "compilation_template_version"); ok && v > 0 {
+			doc.SetField("compilation_template_version_int", v)
 		}
 		// Per-variant fine-grained columns (conf/infinity_mapping.json §45–97).
-		if err := applyVariantColumns(&doc, p, tok); err != nil {
-			return nil, err
-		}
+		applyVariantColumns(&doc, p, tok)
 		docs = append(docs, doc)
 	}
-	return docs, nil
+	return docs
 }
 
 // applyVariantColumns emits the compile-specific columns defined in
 // conf/infinity_mapping.json lines 45–77, driven by Product.Meta keys that
 // each variant's build site populates. Unknown/absent keys are skipped.
-func applyVariantColumns(doc *schema.ChunkDoc, p common.Product, tok tokenizer.Tokenizer) error {
+func applyVariantColumns(doc *schema.ChunkDoc, p common.Product, tok tokenizer.Tokenizer) {
 	kind := common.MetaString(p.Meta, "kind")
 
 	switch p.Variant {
 	case common.VariantStructure:
 		// type_kwd: "entity" | "relation" | "graph".
-		return applyStructureGraphColumns(doc, p, kind)
+		applyStructureGraphColumns(doc, p, kind)
 
 	case common.VariantWiki:
 		if kind != "" {
-			if err := doc.SetExtraValue("type_kwd", "wiki_"+kind); err != nil {
-				return err
-			}
+			doc.SetField("type_kwd", "wiki_"+kind)
 		}
 		// Page and section roles reuse the same
 		// page-level columns so retrieval-side filters work uniformly.
@@ -544,55 +633,35 @@ func applyVariantColumns(doc *schema.ChunkDoc, p common.Product, tok tokenizer.T
 				if !strings.Contains(slug, "/") {
 					fullSlug = pageType + "/" + slug
 				}
-				if err := doc.SetExtraValue("slug_kwd", fullSlug); err != nil {
-					return err
-				}
+				doc.SetField("slug_kwd", fullSlug)
 			}
 		}
 		if v := common.MetaString(p.Meta, "title"); v != "" {
-			if err := doc.SetExtraValue("title_kwd", v); err != nil {
-				return err
-			}
+			doc.SetField("title_kwd", v)
 			setTitleTokens(doc, v, tok)
 		}
 		if v := common.MetaString(p.Meta, "page_type"); v != "" {
-			if err := doc.SetExtraValue("entity_type_kwd", v); err != nil {
-				return err
-			}
+			doc.SetField("entity_type_kwd", v)
 		}
 		if v := common.MetaString(p.Meta, "topic"); v != "" {
-			if err := doc.SetExtraValue("topic_kwd", v); err != nil {
-				return err
-			}
+			doc.SetField("topic_kwd", v)
 		}
 		if v := common.MetaString(p.Meta, "summary"); v != "" {
-			if err := doc.SetExtraValue("summary_with_weight", v); err != nil {
-				return err
-			}
+			doc.SetField("summary_with_weight", v)
 		}
 		// Section depth goes to depth_int; there is no section_level_int column.
 		if v, ok := common.MetaInt(p.Meta, "section_level"); ok {
-			if err := doc.SetExtraValue("depth_int", v); err != nil {
-				return err
-			}
+			doc.SetField("depth_int", v)
 		}
 		if v := common.MetaStringSlice(p.Meta, "entity_names"); len(v) > 0 {
-			if err := doc.SetExtraValue("entity_names_kwd", v); err != nil {
-				return err
-			}
+			doc.SetField("entity_names_kwd", v)
 		}
 		if v := common.MetaStringSlice(p.Meta, "outlinks"); len(v) > 0 {
-			if err := doc.SetExtraValue("outlinks_kwd", v); err != nil {
-				return err
-			}
-			if err := doc.SetExtraValue("outlinks_int", len(v)); err != nil {
-				return err
-			}
+			doc.SetField("outlinks_kwd", v)
+			doc.SetField("outlinks_int", len(v))
 		}
 		if v := common.MetaStringSlice(p.Meta, "related_kb_pages"); len(v) > 0 {
-			if err := doc.SetExtraValue("related_kb_pages_kwd", v); err != nil {
-				return err
-			}
+			doc.SetField("related_kb_pages_kwd", v)
 		}
 
 	case common.VariantTree:
@@ -604,7 +673,7 @@ func applyVariantColumns(doc *schema.ChunkDoc, p common.Product, tok tokenizer.T
 			// (kind "graph") is the /structure/graph discovery row. This is the
 			// same storage contract as the structure variant, so both share
 			// applyStructureGraphColumns.
-			return applyStructureGraphColumns(doc, p, kind)
+			applyStructureGraphColumns(doc, p, kind)
 		case "claim":
 			// Claim rows are searchable on their own (global KNN) but are NOT
 			// part of the structure graph: they carry no relation, and a
@@ -614,41 +683,27 @@ func applyVariantColumns(doc *schema.ChunkDoc, p common.Product, tok tokenizer.T
 			// type_kwd=["entity","relation"]) without a frontend
 			// change. mirrors this in _struct_upsert_tree_claim_rows
 			if v := common.MetaString(p.Meta, "name"); v != "" {
-				if err := doc.SetExtraValue("name_kwd", strings.ToLower(v)); err != nil {
-					return err
-				}
+				doc.SetField("name_kwd", strings.ToLower(v))
 			}
 			if v := common.MetaString(p.Meta, "entity_type"); v != "" {
-				if err := doc.SetExtraValue("entity_type_kwd", v); err != nil {
-					return err
-				}
+				doc.SetField("entity_type_kwd", v)
 			}
 			if v, ok := common.MetaInt(p.Meta, "mention_count"); ok {
-				if err := doc.SetExtraValue("mention_count_int", v); err != nil {
-					return err
-				}
+				doc.SetField("mention_count_int", v)
 			}
-			return nil
+			return
 		default:
 			// RAPTOR summary/root rows: raptor_kwd tags the node kind;
 			// raptor_layer_int records tree depth.
 			if kind != "" {
-				if err := doc.SetExtraValue("raptor_kwd", kind); err != nil {
-					return err
-				}
+				doc.SetField("raptor_kwd", kind)
 			}
 			if v, ok := common.MetaInt(p.Meta, "level"); ok {
-				if err := doc.SetExtraValue("raptor_layer_int", v); err != nil {
-					return err
-				}
-				if err := doc.SetExtraValue("depth_int", v); err != nil {
-					return err
-				}
+				doc.SetField("raptor_layer_int", v)
+				doc.SetField("depth_int", v)
 			}
 			if v := common.MetaStringSlice(p.Meta, "children"); len(v) > 0 {
-				if err := doc.SetExtraValue("children_kwd", v); err != nil {
-					return err
-				}
+				doc.SetField("children_kwd", v)
 			}
 		}
 
@@ -660,60 +715,139 @@ func applyVariantColumns(doc *schema.ChunkDoc, p common.Product, tok tokenizer.T
 		// mention_count_int). The relation type lives in the
 		// content_with_weight payload ({"from","to","type"}), matching
 		// NOT a dedicated relation_type_kwd column.
-		return applyStructureGraphColumns(doc, p, kind)
+		applyStructureGraphColumns(doc, p, kind)
 	}
-
-	return nil
 }
 
 // applyStructureGraphColumns emits the structure-graph row columns shared by the
-// structure and tree variants ( _struct_to_doc_storage_doc contract)
-//   - type_kwd: "entity" | "relation" | "graph"
-//   - relations: from_entity_kwd / to_entity_kwd
+// structure and tree variants (_struct_to_doc_storage_doc contract):
+//   - type_kwd: "entity" | "relation" | "held" |
+//     "hyperedge" | "hypernode"
+//   - relations: from_entity_kwd / to_entity_kwd / prop_kwd /
+//     from_type_kwd / to_type_kwd
 //   - entities: name_kwd (lowercased) / entity_type_kwd
+//   - held: held_kind_kwd / held_reason_kwd (the detail stays in content)
 //   - mention_count_int
 //
 // Keeping this in one helper prevents the two variants' storage contracts from
-// diverging (review Major).
-func applyStructureGraphColumns(doc *schema.ChunkDoc, p common.Product, kind string) error {
+// diverging.
+func applyStructureGraphColumns(doc *schema.ChunkDoc, p common.Product, kind string) {
 	if kind != "" {
-		if err := doc.SetExtraValue("type_kwd", kind); err != nil {
-			return err
+		doc.SetField("type_kwd", kind)
+	}
+	if kind == "held" {
+		if v := common.MetaString(p.Meta, "held_kind"); v != "" {
+			doc.SetField("held_kind_kwd", v)
+		}
+		if v := common.MetaString(p.Meta, "held_reason"); v != "" {
+			doc.SetField("held_reason_kwd", v)
 		}
 	}
-	if kind == "relation" {
+	// A held assertion carries the same endpoint columns as the relation it
+	// would have been: the quality panel lists what was rejected exactly the way
+	// it lists what survived.
+	if kind == "relation" || kind == "held" {
 		if v := common.MetaString(p.Meta, "from"); v != "" {
-			if err := doc.SetExtraValue("from_entity_kwd", v); err != nil {
-				return err
-			}
+			doc.SetField("from_entity_kwd", v)
 		}
 		if v := common.MetaString(p.Meta, "to"); v != "" {
-			if err := doc.SetExtraValue("to_entity_kwd", v); err != nil {
-				return err
-			}
+			doc.SetField("to_entity_kwd", v)
+		}
+		// prop_kwd is the ontology property name; from_type_kwd / to_type_kwd are
+		// the endpoint classes. The three of them are the whole input the
+		// class-level ontology model graph is drawn and counted from, which is
+		// why they are columns and not payload-only fields. Property and class
+		// names are values here — never column names.
+		if v := common.MetaString(p.Meta, "relation_type"); v != "" {
+			doc.SetField("prop_kwd", v)
+		}
+		if v := common.MetaString(p.Meta, "from_type"); v != "" {
+			doc.SetField("from_type_kwd", v)
+		}
+		if v := common.MetaString(p.Meta, "to_type"); v != "" {
+			doc.SetField("to_type_kwd", v)
 		}
 	}
 	if kind == "entity" {
 		if v := common.MetaString(p.Meta, "name"); v != "" {
-			if err := doc.SetExtraValue("name_kwd", strings.ToLower(v)); err != nil {
-				return err
-			}
+			doc.SetField("name_kwd", strings.ToLower(v))
+		}
+		// attr carries the entity's declared datatype attributes as one JSON
+		// object, so a property's value is filterable by name, by value and by
+		// range without a column per property (clog.md §4.6). It is read
+		// from Product.Meta rather than derived here because this layer has no
+		// template config; buildRows already resolved the declared attribute set
+		// for the entity's class, inheritance included.
+		if v, ok := p.Meta["attr"]; ok && v != nil {
+			doc.SetField("attr", v)
 		}
 		if v := common.MetaString(p.Meta, "entity_type"); v != "" {
-			if err := doc.SetExtraValue("entity_type_kwd", v); err != nil {
-				return err
+			doc.SetField("entity_type_kwd", v)
+		}
+		// The execution contract of an action. It is a json column plus a
+		// projection of it: the json holds the six values with their quotes, the
+		// keyword array lists which are unfilled so "which actions lack
+		// authorization" is a filter instead of a scan. They are written together
+		// or not at all — the two are the same data seen twice.
+		if raw, ok := p.Meta["contract"]; ok {
+			if action, isContract := raw.(clog.ActionContract); isContract && !action.IsEmpty() {
+				doc.SetField("contract", action)
+				doc.SetField("contract_missing_kwd", clog.ContractMissingFields(action))
 			}
 		}
 	}
-	if v, ok := common.MetaInt(p.Meta, "mention_count"); ok {
-		if err := doc.SetExtraValue("mention_count_int", v); err != nil {
-			return err
+	if kind == "hyperedge" {
+		// A hyperedge is one flattened factual block. name_kwd / entity_type_kwd
+		// carry its ROOT and are written lowercased, matching the entity rows'
+		// name_kwd (see the entity branch above) — that shared spelling is the
+		// only join between the hypergraph layer and the typed graph, and the two
+		// sides disagreeing would silently break it (clog.md §4.7).
+		if v := common.MetaString(p.Meta, "name"); v != "" {
+			doc.SetField("name_kwd", strings.ToLower(v))
+		}
+		if v := common.MetaString(p.Meta, "entity_type"); v != "" {
+			doc.SetField("entity_type_kwd", v)
 		}
 	}
-	return nil
+	if kind == "hypernode" {
+		// node_role_kwd splits the two halves of one hypernode, so each retrieval
+		// leg can filter to its own half; path_kwd is the mechanical attribute
+		// path and prop_kwd its leaf attribute name.
+		//
+		// Deliberately NO name_kwd / entity_type_kwd here: a hypernode is keyed
+		// on (path, value) alone and can belong to several roots, so a single
+		// root name would be wrong rather than merely redundant (clog.md
+		// §4.2).
+		if v := common.MetaString(p.Meta, "node_role"); v != "" {
+			doc.SetField("node_role_kwd", v)
+		}
+		if v := common.MetaString(p.Meta, "path"); v != "" {
+			doc.SetField("path_kwd", v)
+		}
+		if v := common.MetaString(p.Meta, "prop"); v != "" {
+			doc.SetField("prop_kwd", v)
+		}
+		// node_value_kwd is the slot's value in exact spelling. It is written on
+		// both halves because a key row's payload holds the attribute path, not
+		// the value: without this column a key row cannot be joined to its value
+		// row, and matching an entity's name node would fall back to full text.
+		if v := common.MetaString(p.Meta, "node_value"); v != "" {
+			doc.SetField("node_value_kwd", v)
+		}
+		// hyperedge_ids is the membership relation (E(n) in the paper): every
+		// hyperedge this hypernode belongs to. An array, because the same
+		// hypernode is shared by every block whose path reaches it.
+		if v, ok := p.Meta["hyperedge_ids"]; ok && v != nil {
+			doc.SetField("hyperedge_ids", v)
+		}
+	}
+	if v, ok := common.MetaInt(p.Meta, "depth"); ok && (kind == "hyperedge" || kind == "hypernode") {
+		doc.SetField("depth_int", v)
+	}
+	if v, ok := common.MetaInt(p.Meta, "mention_count"); ok {
+		doc.SetField("mention_count_int", v)
+	}
 }
-
-// metaString reads a string-valued Product.Meta key.
 
 // setTitleTokens populates ChunkDoc.title_tks. page row has no
 // title_sm_tks, and the Infinity writer folds title_kwd / title_sm_tks into
@@ -771,7 +905,7 @@ func mergeChunks(inputs map[string]any, compiled []schema.ChunkDoc) map[string]a
 	// Forward the chunker-shaped pass-through envelope so downstream
 	// components (e.g. Tokenizer) see the same top-level identity keys the
 	// upstream chunker would carry. Only present keys are forwarded.
-	for _, k := range []string{"name", "tenant_id", "kb_id"} {
+	for _, k := range []string{"name", "tenant_id", "kb_id", "window_sources", "memory_id"} {
 		if v, ok := inputs[k]; ok {
 			out[k] = v
 		}

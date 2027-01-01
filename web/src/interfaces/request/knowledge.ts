@@ -21,7 +21,6 @@ export interface ITestRetrievalRequestBody {
   similarity_threshold: number;
   keywords_similarity_weight: number;
   rerank_id?: string;
-  use_kg?: boolean;
   highlight?: boolean;
   kb_id?: string[];
   meta_data_filter?: {
@@ -53,6 +52,7 @@ export interface IFetchKnowledgeListRequestParams {
 export interface IFetchDocumentListRequestBody {
   suffix?: string[];
   run_status?: string[];
+  permissions?: string;
   return_empty_metadata?: boolean;
   metadata?: Record<string, string[]>;
   ids?: string[];

@@ -23,6 +23,7 @@ type Props = {
   size: number;
   name: string;
   create_date: string;
+  create_time?: number;
   className?: string;
   wrapperClassName?: string;
 };
@@ -31,12 +32,13 @@ export default function DocumentHeader({
   size,
   name,
   create_date,
+  create_time,
   className,
   children,
   wrapperClassName,
 }: PropsWithChildren<Props>) {
   const sizeName = formatBytes(size);
-  const dateStr = formatDate(create_date);
+  const dateStr = formatDate(create_time ?? create_date);
 
   const { t } = useTranslation();
 

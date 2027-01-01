@@ -93,12 +93,6 @@ func (p *DOCXParser) ParseWithResult(ctx context.Context, filename string, data 
 	if irJSON == "" {
 		return ParseResult{Err: fmt.Errorf("docx extract: empty IR, cannot build JSON output")}
 	}
-	// office_oxide 0.1.16 exposes the Word paragraph style name (e.g.
-	// "Caption") in the IR "style" field (yfedoseev/office_oxide#455); a
-	// Caption-styled paragraph is attached to the table that follows it and is
-	// not emitted as a standalone text section. This replaces the temporary
-	// word/document.xml re-parse that the Go parser used before the field
-	// existed.
 	irJSON, _ = p.wordOptions.prepareIR(irJSON, data)
 	sections := buildDOCXJSONSectionsCore(irJSON, sink, docxSectionOptions{
 		includeHeaderFooter: !p.RemoveHeaderFooter,

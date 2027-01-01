@@ -600,6 +600,7 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 		}
 	}
 
+	configPatch := req.ParserConfig
 	parserUpdates := map[string]interface{}{}
 	if sel != nil || hasConfig {
 		dslJSON, err := service.LoadPipelineDSL(ctx, isPipeline, effParserID, effPipelineID, effectiveVersionID)
@@ -608,7 +609,8 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 		}
 		rawConfig := req.ParserConfig
 		if !selectionChanged {
-			rawConfig = common.DeepMergeMaps(doc.ParserConfig, req.ParserConfig)
+			configPatch = normalizeDocumentParserPatch(doc.ParserConfig, configPatch)
+			rawConfig = common.DeepMergeMaps(doc.ParserConfig, configPatch)
 		}
 		cleaned, err := pipelinepkg.BuildParserConfig(dslJSON, rawConfig)
 		if err != nil {
@@ -786,7 +788,7 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 	// the rebuild's business, not the user's: the template fills it in.
 	parserSettingsChanged := len(parserUpdates) > 0 &&
 		(selectionChanged || versionChanged ||
-			(hasConfig && parserConfigSubmittedChanged(doc.ParserConfig, req.ParserConfig)))
+			(hasConfig && parserConfigSubmittedChanged(doc.ParserConfig, configPatch)))
 	if len(parserUpdates) > 0 {
 		// The settings and the version that records them commit together: what the
 		// document parses under next and the history entry saying when it changed
@@ -931,18 +933,22 @@ func (s *DocumentService) validateDatasetDocumentUpdate(ctx context.Context, dat
 		if req.ChunkMethod == nil || strings.TrimSpace(*req.ChunkMethod) == "" {
 			return common.CodeDataError, errors.New("`chunk_method` (empty string) is not valid")
 		}
-		registry, err := pipelinepkg.DefaultRegistry()
-		if err != nil {
-			return common.CodeDataError, fmt.Errorf("builtin pipeline registry: %w", err)
-		}
-		if !registry.IsValid(*req.ChunkMethod) {
-			return common.CodeDataError, fmt.Errorf("unknown builtin parser_id: %s", strings.TrimSpace(*req.ChunkMethod))
+		if err := validateDatasetParserID(*req.ChunkMethod); err != nil {
+			return common.CodeDataError, err
 		}
 	}
 
 	if present["parse_type"] || present["parser_id"] || present["pipeline_id"] {
 		if _, err := service.FromRequest(req.ParseType, req.ParserID, req.PipelineID); err != nil {
 			return common.CodeDataError, err
+		}
+		// The explicit selection block names the same thing chunk_method does,
+		// so it must clear the same bar: a document parses with a dataset
+		// pipeline, never with a memory pipeline that declares no file family.
+		if req.ParseType != nil && *req.ParseType == int(service.ParseModeBuiltIn) && req.ParserID != nil {
+			if err := validateDatasetParserID(*req.ParserID); err != nil {
+				return common.CodeDataError, err
+			}
 		}
 	}
 	if present["name"] {
@@ -967,6 +973,23 @@ func (s *DocumentService) validateDatasetDocumentUpdate(ctx context.Context, dat
 
 	return common.CodeSuccess, nil
 }
+
+// validateDatasetParserID rejects a parser_id that does not name a dataset
+// parsing pipeline. Memory pipelines register as builtin templates too, but they
+// consume memory messages and declare no file family, so a document bound to one
+// never parses; the file-family check cannot catch it because a pipeline that
+// declares no family at all has nothing to fail against.
+func validateDatasetParserID(parserID string) error {
+	registry, err := pipelinepkg.DefaultRegistry()
+	if err != nil {
+		return fmt.Errorf("builtin pipeline registry: %w", err)
+	}
+	if _, ok := registry.DatasetTemplate(parserID); !ok {
+		return fmt.Errorf("unknown builtin parser_id: %s", strings.TrimSpace(parserID))
+	}
+	return nil
+}
+
 func requestField[T any](value *T, present bool) *T {
 	if !present {
 		return nil
@@ -1424,7 +1447,7 @@ func (s *DocumentService) toUpdateDatasetDocumentResponse(ctx context.Context, d
 		ParserID:             doc.ParserID,
 		PipelineID:           doc.PipelineID,
 		PipelineVersionID:    doc.PipelineVersionID,
-		ParserConfig:         doc.ParserConfig,
+		ParserConfig:         pipelinepkg.NormalizeBuiltinParserConfig(doc.ParserID, doc.PipelineID, doc.ParserConfig),
 		SourceType:           doc.SourceType,
 		Type:                 doc.Type,
 		CreatedBy:            doc.CreatedBy,
@@ -1542,6 +1565,60 @@ func documentNameOf(doc *entity.Document) string {
 		return ""
 	}
 	return *doc.Name
+}
+
+// Lift setups before merging so a saved flat field cannot shadow a new value.
+func normalizeDocumentParserPatch(stored entity.JSONMap, patch map[string]any) map[string]any {
+	normalized := pipelinepkg.NormalizeParserConfigSetups(patch)
+	for id, raw := range normalized {
+		if !common.IsParserComponentID(id) {
+			continue
+		}
+		params, _ := raw.(map[string]any)
+		pdf, _ := params["pdf"].(map[string]any)
+		method, hasMethod := pdf["parse_method"]
+		_, hasLayout := pdf["layout_recognizer"]
+		if hasMethod == hasLayout {
+			// Both fields were supplied explicitly, or neither was edited.
+			continue
+		}
+
+		submitted, _ := method.(string)
+		submitted = strings.TrimSpace(submitted)
+		byID := common.IsUUID(submitted)
+		ref := submitted
+		if hasLayout || byID {
+			prev, _ := stored[id].(map[string]any)
+			prevPDF, _ := prev["pdf"].(map[string]any)
+			savedMethod, _ := prevPDF["parse_method"].(string)
+			ref = strings.TrimSpace(savedMethod)
+		}
+		at := strings.LastIndexByte(ref, '@')
+		engine := strings.ToLower(ref[at+1:])
+		if engine != "monkeyocr" && engine != "monkeyocrv2" {
+			continue
+		}
+		if !byID && at < 0 {
+			continue
+		}
+
+		params, pdf = maps.Clone(params), maps.Clone(pdf)
+		if byID {
+			// Let dispatch resolve the new ID's provider and access. The saved
+			// layout would otherwise take precedence over the new ID.
+			pdf["parse_method"], pdf["layout_recognizer"] = submitted, ""
+		} else {
+			// A layout-only edit must not fall back to an inherited composite
+			// when the caller clears the instance.
+			pdf["parse_method"] = engine
+			if !hasLayout {
+				pdf["layout_recognizer"] = ref
+			}
+		}
+		params["pdf"] = pdf
+		normalized[id] = params
+	}
+	return normalized
 }
 
 // parserConfigSubmittedChanged reports whether the configuration a save carries

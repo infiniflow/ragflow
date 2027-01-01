@@ -134,10 +134,8 @@ func assertNoParserOutputFormatInGraph(t *testing.T, ref string, root map[string
 	}
 }
 
-// TestAgentTemplatesCarryNoParserOutputFormat extends the pin to the seeded
-// canvas templates under internal/agent/templates. The dao seeder copies
-// their DSL verbatim into the canvas_template table, so a baked key there
-// reaches live canvases.
+// TestAgentTemplatesCarryNoParserOutputFormat extends the pin to the embedded
+// agent templates, whose DSL is copied into live canvases.
 // compiler.json is a bare DSL fixture without the metadata wrapper, so the
 // "dsl" key is optional.
 func TestAgentTemplatesCarryNoParserOutputFormat(t *testing.T) {

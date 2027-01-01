@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/mail"
 	"net/smtp"
@@ -135,7 +136,9 @@ func buildEmailMessage(from, senderName string, to, cc []string, subject, body s
 	if len(cc) > 0 {
 		b.WriteString("Cc: " + strings.Join(cc, ", ") + "\r\n")
 	}
-	b.WriteString("Subject: " + stripEmailHeaderLineBreaks(subject) + "\r\n")
+	// Headers are ASCII only, so any other subject goes out as RFC 2047
+	// encoded-words. An ASCII subject is written as is.
+	b.WriteString("Subject: " + mime.BEncoding.Encode("utf-8", stripEmailHeaderLineBreaks(subject)) + "\r\n")
 	b.WriteString("MIME-Version: 1.0\r\n")
 	b.WriteString("Content-Type: text/plain; charset=UTF-8\r\n")
 	b.WriteString("\r\n")

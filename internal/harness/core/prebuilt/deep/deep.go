@@ -352,7 +352,7 @@ Your role:
 
 Guidelines:
 - Verify actions before executing
-- Read files before editing  
+- Read files before editing
 - Test changes when appropriate
 - Track sub-tasks and their completion status
 - Each sub-task should be specific, actionable, ordered logically

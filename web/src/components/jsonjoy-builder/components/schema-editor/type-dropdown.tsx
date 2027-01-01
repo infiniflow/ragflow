@@ -86,7 +86,7 @@ export const TypeDropdown: React.FC<TypeDropdownProps> = ({
                 type="button"
                 className={cn(
                   'w-full rounded-xl text-left px-3 py-1.5 text-xs flex items-center justify-between',
-                  'hover:bg-muted/50 transition-colors',
+                  'hover:bg-bg-canvas/50 transition-colors',
                   value === type && 'font-medium',
                 )}
                 onClick={() => {

@@ -33,6 +33,7 @@ import (
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/permission"
+	"ragflow/internal/service/historycodec"
 
 	"gorm.io/gorm"
 )
@@ -70,7 +71,7 @@ func newFakeSessionStore() *fakeSessionStore {
 	}
 }
 
-func (f *fakeSessionStore) GetByID(ctx context.Context, db *gorm.DB, id string, options ...dao.ConversationHistoryOptions) (*entity.ChatSession, error) {
+func (f *fakeSessionStore) GetByID(ctx context.Context, db *gorm.DB, id string, options ...historycodec.ConversationHistoryOptions) (*entity.ChatSession, error) {
 	if f.getByIDErr != nil {
 		return nil, f.getByIDErr
 	}
@@ -82,7 +83,7 @@ func (f *fakeSessionStore) GetByID(ctx context.Context, db *gorm.DB, id string, 
 	return &clone, nil
 }
 
-func (f *fakeSessionStore) GetBySessionIDAndChatID(ctx context.Context, db *gorm.DB, sessionID, chatID string, options ...dao.ConversationHistoryOptions) (*entity.ChatSession, error) {
+func (f *fakeSessionStore) GetBySessionIDAndChatID(ctx context.Context, db *gorm.DB, sessionID, chatID string, options ...historycodec.ConversationHistoryOptions) (*entity.ChatSession, error) {
 	s, err := f.GetByID(ctx, db, sessionID)
 	if err != nil {
 		return nil, err
@@ -115,7 +116,7 @@ func (f *fakeSessionStore) UpdateByID(ctx context.Context, db *gorm.DB, id strin
 	if !ok {
 		return gorm.ErrRecordNotFound
 	}
-	if history, ok := updates["history_update"].(dao.ConversationHistoryUpdate); ok {
+	if history, ok := updates["history_update"].(ConversationHistoryUpdate); ok {
 		messages := parseMessages(s.Message)
 		if history.DeleteMessageID != "" {
 			for i, message := range messages {
@@ -172,7 +173,7 @@ func (f *fakeSessionStore) DeleteByID(ctx context.Context, db *gorm.DB, id strin
 	return nil
 }
 
-func (f *fakeSessionStore) ListByResourceIDs(_ context.Context, _ *gorm.DB, chatID string, sessionIDs []string, sessionID, name, sessionUserID string, _ []dao.OrderTerm, _, pageSize int, _ ...dao.ConversationHistoryOptions) ([]*entity.ChatSession, int64, error) {
+func (f *fakeSessionStore) ListByResourceIDs(_ context.Context, _ *gorm.DB, chatID string, sessionIDs []string, sessionID, name, sessionUserID string, _ []dao.OrderTerm, _, pageSize int, _ ...historycodec.ConversationHistoryOptions) ([]*entity.ChatSession, int64, error) {
 	allowedIDs := make(map[string]struct{}, len(sessionIDs))
 	for _, id := range sessionIDs {
 		allowedIDs[id] = struct{}{}
@@ -374,15 +375,19 @@ func (f *fakeSessionStore) FilterResources(ctx context.Context, refs []permissio
 // ---------------------------------------------------------------------------
 
 type fakePipeline struct {
+	chat       *entity.Chat
 	resultChan <-chan AsyncChatResult
 	err        error
 	userID     string
 	messages   []map[string]interface{}
+	kwargs     map[string]interface{}
 }
 
 func (f *fakePipeline) AsyncChat(ctx context.Context, chat *entity.Chat, messages []map[string]interface{}, stream bool, kwargs map[string]interface{}) (<-chan AsyncChatResult, error) {
 	f.userID = permission.UserIDFromContext(ctx)
 	f.messages = messages
+	f.chat = chat
+	f.kwargs = kwargs
 	return f.resultChan, f.err
 }
 
@@ -431,6 +436,27 @@ func TestChatCompletionsPersistsAnswerDetailsForHistory(t *testing.T) {
 				pipeline := &fakePipeline{resultChan: makeResultChan(
 					AsyncChatResult{Answer: "new answer", Prompt: "intermediate prompt", ElapsedMs: 1}, final,
 				)}
+				db := setupServiceTestDB(t)
+				pushServiceDB(t, db)
+				if err := db.AutoMigrate(&entity.Chat{}); err != nil {
+					t.Fatal(err)
+				}
+				for _, chat := range store.dialogs {
+					chat.Status = strPtr("1")
+					if chat.LLMSetting == nil {
+						chat.LLMSetting = entity.JSONMap{}
+					}
+					if chat.PromptConfig == nil {
+						chat.PromptConfig = entity.JSONMap{}
+					}
+					if chat.KBIDs == nil {
+						chat.KBIDs = entity.JSONSlice{}
+					}
+					if err := db.Create(chat).Error; err != nil {
+						t.Fatal(err)
+					}
+					_ = serviceTestContext(t, "user-1", chat.TenantID)
+				}
 				svc := &ChatSessionService{chatSessionDAO: store, permissionChecker: store, pipeline: pipeline}
 				streamChan := make(chan string, 8)
 				if _, err := svc.ChatCompletions(permission.WithIdentity(t.Context(), "user-1", permission.TenantIDFromContext(t.Context())), "chat-1", "session-1", nil, "new question", nil, "", nil, nil, mode.legacy, mode.stream, streamChan); err != nil {
@@ -446,7 +472,7 @@ func TestChatCompletionsPersistsAnswerDetailsForHistory(t *testing.T) {
 						}
 					}
 				}
-				payload, code, err := svc.GetSession(permission.WithIdentity(t.Context(), "user-1", permission.TenantIDFromContext(t.Context())), "chat-1", "session-1", dao.ConversationHistoryOptions{IncludeReference: true, IncludePrompt: true})
+				payload, code, err := svc.GetSession(permission.WithIdentity(t.Context(), "user-1", permission.TenantIDFromContext(t.Context())), "chat-1", "session-1", historycodec.ConversationHistoryOptions{IncludeReference: true, IncludePrompt: true})
 				if err != nil || code != common.CodeSuccess {
 					t.Fatalf("GetSession: code=%v err=%v", code, err)
 				}
@@ -535,6 +561,13 @@ func (f *fakeChatModelConfigResolver) ResolveDefaultInfo(ctx context.Context, _ 
 		return nil, f.err
 	}
 	return &modelModule.ModelInfo{ID: "resolved-model-id", Name: "resolved-model"}, nil
+}
+
+func (f *fakeChatModelConfigResolver) DefaultModelReference(context.Context, entity.ModelType) (string, error) {
+	if f.err != nil {
+		return "", f.err
+	}
+	return "resolved-model-id", nil
 }
 
 func (f *fakeChatModelConfigResolver) ResolveModelType(_ context.Context, modelRef string) ([]entity.ModelType, error) {
@@ -647,14 +680,14 @@ func TestListChatSessions_Success(t *testing.T) {
 	store.dialogExists["tenant-1|chat-1"] = true
 
 	svc := &ChatSessionService{
-		chatSessionDAO:    dao.NewChatSessionDAO(),
+		chatSessionDAO:    NewChatSessionHistoryStore(),
 		permissionChecker: store,
 		pipeline:          &fakePipeline{},
 	}
 
 	ctx := permission.WithIdentity(t.Context(), "tenant-1", "tenant-1")
 	terms := []dao.OrderTerm{{Column: "create_time", Desc: true}}
-	resp, err := svc.ListChatSessions(ctx, "chat-1", "", "", "", terms, 1, 30, dao.ConversationHistoryOptions{NoHistory: true})
+	resp, err := svc.ListChatSessions(ctx, "chat-1", "", "", "", terms, 1, 30, historycodec.ConversationHistoryOptions{NoHistory: true})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -667,7 +700,7 @@ func TestListChatSessions_Success(t *testing.T) {
 		}
 	}
 	for page, wantCount := range map[int]int{4: 10, 5: 1, 6: 0} {
-		resp, err := svc.ListChatSessions(ctx, "chat-1", "", "", "", terms, page, 10, dao.ConversationHistoryOptions{NoHistory: true})
+		resp, err := svc.ListChatSessions(ctx, "chat-1", "", "", "", terms, page, 10, historycodec.ConversationHistoryOptions{NoHistory: true})
 		if err != nil {
 			t.Fatalf("page %d: %v", page, err)
 		}
@@ -675,11 +708,11 @@ func TestListChatSessions_Success(t *testing.T) {
 			t.Fatalf("page %d: got total=%d and %d sessions, want total=41 and %d sessions", page, resp.Total, len(resp.Sessions), wantCount)
 		}
 	}
-	resp, err = svc.ListChatSessions(ctx, "chat-1", "", "", "", terms, 1, 0, dao.ConversationHistoryOptions{NoHistory: true})
+	resp, err = svc.ListChatSessions(ctx, "chat-1", "", "", "", terms, 1, 0, historycodec.ConversationHistoryOptions{NoHistory: true})
 	if err != nil || resp.Total != 41 || len(resp.Sessions) != 0 {
 		t.Fatalf("zero page size: got response=%+v err=%v, want total=41 and no sessions", resp, err)
 	}
-	resp, err = svc.ListChatSessions(ctx, "chat-1", "session-01", "", "", terms, 1, 30, dao.ConversationHistoryOptions{NoHistory: true})
+	resp, err = svc.ListChatSessions(ctx, "chat-1", "session-01", "", "", terms, 1, 30, historycodec.ConversationHistoryOptions{NoHistory: true})
 	if err != nil || resp.Total != 1 || len(resp.Sessions) != 1 {
 		t.Fatalf("ID filter: got response=%+v err=%v, want total=1 and one session", resp, err)
 	}
@@ -725,7 +758,7 @@ func TestGetSession_Success(t *testing.T) {
 	}
 
 	ctx := t.Context()
-	resp, code, err := svc.GetSession(permission.WithIdentity(ctx, "user-1", permission.TenantIDFromContext(ctx)), "chat-1", "session-1", dao.ConversationHistoryOptions{IncludeReference: true, IncludePrompt: true})
+	resp, code, err := svc.GetSession(permission.WithIdentity(ctx, "user-1", permission.TenantIDFromContext(ctx)), "chat-1", "session-1", historycodec.ConversationHistoryOptions{IncludeReference: true, IncludePrompt: true})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -944,7 +977,7 @@ func TestDeleteSessionMessage_RemovesMessagePairAndReference(t *testing.T) {
 	if _, ok := resp.Messages[2]["reference"]; ok {
 		t.Fatalf("delete response contains reference: %#v", resp.Messages[2])
 	}
-	resp, code, err = svc.GetSession(permission.WithIdentity(ctx, "user-1", permission.TenantIDFromContext(ctx)), "chat-1", "session-1", dao.ConversationHistoryOptions{IncludeReference: true})
+	resp, code, err = svc.GetSession(permission.WithIdentity(ctx, "user-1", permission.TenantIDFromContext(ctx)), "chat-1", "session-1", historycodec.ConversationHistoryOptions{IncludeReference: true})
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("GetSession: code=%v err=%v", code, err)
 	}
@@ -1209,6 +1242,27 @@ func TestChatCompletions_AppendOnly(t *testing.T) {
 		),
 	}
 
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	if err := db.AutoMigrate(&entity.Chat{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, chat := range store.dialogs {
+		chat.Status = strPtr("1")
+		if chat.LLMSetting == nil {
+			chat.LLMSetting = entity.JSONMap{}
+		}
+		if chat.PromptConfig == nil {
+			chat.PromptConfig = entity.JSONMap{}
+		}
+		if chat.KBIDs == nil {
+			chat.KBIDs = entity.JSONSlice{}
+		}
+		if err := db.Create(chat).Error; err != nil {
+			t.Fatal(err)
+		}
+		_ = serviceTestContext(t, "user-1", chat.TenantID)
+	}
 	svc := &ChatSessionService{
 		chatSessionDAO:    store,
 		permissionChecker: store,
@@ -1338,6 +1392,27 @@ func TestChatCompletionsPassesRequestUserIDToPipeline(t *testing.T) {
 		),
 	}
 
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	if err := db.AutoMigrate(&entity.Chat{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, chat := range store.dialogs {
+		chat.Status = strPtr("1")
+		if chat.LLMSetting == nil {
+			chat.LLMSetting = entity.JSONMap{}
+		}
+		if chat.PromptConfig == nil {
+			chat.PromptConfig = entity.JSONMap{}
+		}
+		if chat.KBIDs == nil {
+			chat.KBIDs = entity.JSONSlice{}
+		}
+		if err := db.Create(chat).Error; err != nil {
+			t.Fatal(err)
+		}
+		_ = serviceTestContext(t, "user-1", chat.TenantID)
+	}
 	svc := &ChatSessionService{
 		chatSessionDAO:    store,
 		permissionChecker: store,
@@ -1418,6 +1493,27 @@ func TestChatCompletionsStreamFinalCarriesDecoratedReference(t *testing.T) {
 		),
 	}
 
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	if err := db.AutoMigrate(&entity.Chat{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, chat := range store.dialogs {
+		chat.Status = strPtr("1")
+		if chat.LLMSetting == nil {
+			chat.LLMSetting = entity.JSONMap{}
+		}
+		if chat.PromptConfig == nil {
+			chat.PromptConfig = entity.JSONMap{}
+		}
+		if chat.KBIDs == nil {
+			chat.KBIDs = entity.JSONSlice{}
+		}
+		if err := db.Create(chat).Error; err != nil {
+			t.Fatal(err)
+		}
+		_ = serviceTestContext(t, "user-1", chat.TenantID)
+	}
 	svc := &ChatSessionService{
 		chatSessionDAO:    store,
 		permissionChecker: store,
@@ -1516,6 +1612,27 @@ func TestChatCompletionsModelIDOverrideUsesModelResolver(t *testing.T) {
 	resolver := &fakeChatModelConfigResolver{}
 	modelID := "3d2d824e7e5d11f1a845455b140cef90"
 
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	if err := db.AutoMigrate(&entity.Chat{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, chat := range store.dialogs {
+		chat.Status = strPtr("1")
+		if chat.LLMSetting == nil {
+			chat.LLMSetting = entity.JSONMap{}
+		}
+		if chat.PromptConfig == nil {
+			chat.PromptConfig = entity.JSONMap{}
+		}
+		if chat.KBIDs == nil {
+			chat.KBIDs = entity.JSONSlice{}
+		}
+		if err := db.Create(chat).Error; err != nil {
+			t.Fatal(err)
+		}
+		_ = serviceTestContext(t, "user-1", chat.TenantID)
+	}
 	svc := &ChatSessionService{
 		chatSessionDAO:    store,
 		permissionChecker: store,
@@ -1545,6 +1662,144 @@ func TestChatCompletionsModelIDOverrideUsesModelResolver(t *testing.T) {
 	}
 	if store.dialogs["dialog-1"].LLMID != modelID {
 		t.Fatalf("dialog LLMID=%q, want model id %q", store.dialogs["dialog-1"].LLMID, modelID)
+	}
+}
+
+// aliasModelResolver resolves each known reference to a tenant model row ID.
+type aliasModelResolver struct {
+	fakeChatModelConfigResolver
+	ids          map[string]string
+	defaultModel string
+	lookups      int
+}
+
+func (r *aliasModelResolver) DefaultModelReference(context.Context, entity.ModelType) (string, error) {
+	if r.defaultModel == "" {
+		return "", errors.New("no default model")
+	}
+	return r.defaultModel, nil
+}
+
+func (r *aliasModelResolver) ResolveInfo(_ context.Context, _ entity.ModelType, ref string) (*modelModule.ModelInfo, error) {
+	r.lookups++
+	id, ok := r.ids[ref]
+	if !ok {
+		return nil, fmt.Errorf("unknown model %q", ref)
+	}
+	return &modelModule.ModelInfo{ID: id}, nil
+}
+
+func TestOverrideDialogModelRepetitionPenalty(t *testing.T) {
+	resolver := &aliasModelResolver{ids: map[string]string{"saved": "row-1", "row-1": "row-1", "other": "row-2"}}
+	for ref, keeps := range map[string]bool{"saved": true, "row-1": true, "other": false, "unknown": false} {
+		dialog := &entity.Chat{LLMID: "saved", LLMSetting: entity.JSONMap{"repetition_penalty": 1.15, "top_p": 0.5}}
+		overrideDialogModel(t.Context(), resolver, dialog, ref)
+		if _, ok := dialog.LLMSetting["repetition_penalty"]; ok != keeps {
+			t.Errorf("%s: repetition penalty kept = %v, want %v", ref, ok, keeps)
+		}
+		if dialog.LLMID != ref || dialog.LLMSetting["top_p"] != 0.5 {
+			t.Errorf("%s: dialog = %q %v", ref, dialog.LLMID, dialog.LLMSetting)
+		}
+	}
+}
+
+func TestOverrideDialogModelDefaultModelRepetitionPenalty(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		defaultModel string
+		model        string
+		keeps        bool
+	}{
+		{name: "names the default", defaultModel: "saved", model: "row-1", keeps: true},
+		{name: "another model", defaultModel: "saved", model: "other"},
+		{name: "no default configured", model: "row-1"},
+	} {
+		resolver := &aliasModelResolver{ids: map[string]string{"saved": "row-1", "row-1": "row-1", "other": "row-2"}, defaultModel: tt.defaultModel}
+		dialog := &entity.Chat{LLMSetting: entity.JSONMap{"repetition_penalty": 1.15}}
+		overrideDialogModel(t.Context(), resolver, dialog, tt.model)
+		if _, ok := dialog.LLMSetting["repetition_penalty"]; ok != tt.keeps {
+			t.Errorf("%s: repetition penalty kept = %v, want %v", tt.name, ok, tt.keeps)
+		}
+	}
+}
+
+func TestOverrideDialogModelSkipsLookupWithoutPenalty(t *testing.T) {
+	resolver := &aliasModelResolver{}
+	dialog := &entity.Chat{LLMID: "saved", LLMSetting: entity.JSONMap{"top_p": 0.5}}
+	overrideDialogModel(t.Context(), resolver, dialog, "other")
+	if resolver.lookups != 0 || dialog.LLMID != "other" {
+		t.Fatalf("lookups = %d, model = %q", resolver.lookups, dialog.LLMID)
+	}
+}
+
+func TestChatCompletionsModelOverrideRepetitionPenalty(t *testing.T) {
+	const savedModel = "saved-model@default@Provider"
+	for _, tt := range []struct {
+		name        string
+		model       string
+		config      map[string]any
+		want        *float64
+		usesDefault bool
+	}{
+		{name: "default model named explicitly inherits setting", model: "saved-row-id", want: new(1.15), usesDefault: true},
+		{name: "same model inherits setting", model: savedModel, want: new(1.15)},
+		{name: "neutral value overrides setting", model: savedModel, config: map[string]any{"repetition_penalty": 1.0}, want: new(1.0)},
+		{name: "same model by row id inherits setting", model: "saved-row-id", want: new(1.15)},
+		{name: "different model omits setting", model: "other-model@default@Provider"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			store := newFakeSessionStore()
+			store.dialogs["dialog-1"] = &entity.Chat{
+				ID:           "dialog-1",
+				TenantID:     "tenant-owner",
+				Status:       strPtr("1"),
+				LLMID:        savedModel,
+				LLMSetting:   entity.JSONMap{"repetition_penalty": 1.15},
+				PromptConfig: entity.JSONMap{"parameters": []any{}},
+				KBIDs:        entity.JSONSlice{},
+			}
+			if tt.usesDefault {
+				store.dialogs["dialog-1"].LLMID = ""
+			}
+			store.dialogExists["tenant-owner|dialog-1"] = true
+			db := setupServiceTestDB(t)
+			pushServiceDB(t, db)
+			if err := db.AutoMigrate(&entity.Chat{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(store.dialogs["dialog-1"]).Error; err != nil {
+				t.Fatal(err)
+			}
+			ctx := serviceTestContext(t, "tenant-owner", "tenant-owner")
+			pipeline := &fakePipeline{resultChan: makeResultChan(AsyncChatResult{Answer: "ok", Final: true})}
+			svc := &ChatSessionService{
+				chatSessionDAO:    store,
+				permissionChecker: store,
+				pipeline:          pipeline,
+				modelFactory: &aliasModelResolver{defaultModel: savedModel, ids: map[string]string{
+					savedModel:                     "saved-row-id",
+					"saved-row-id":                 "saved-row-id",
+					"other-model@default@Provider": "other-row-id",
+				}},
+			}
+			_, err := svc.ChatCompletions(ctx, "dialog-1", "", []map[string]any{{"role": "user", "content": "hi"}},
+				"", nil, tt.model, tt.config, map[string]any{"store_history_messages": false}, false, false, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// An inherited value must not become a request argument: those
+			// identify the request when it is retried.
+			if _, ok := pipeline.kwargs["repetition_penalty"]; ok != (tt.config != nil) {
+				t.Fatalf("request arguments = %v", pipeline.kwargs)
+			}
+			got := BuildChatConfig(pipeline.chat, nil).RepetitionPenalty
+			switch {
+			case tt.want == nil && got != nil:
+				t.Fatalf("repetition penalty = %v, want omitted", *got)
+			case tt.want != nil && (got == nil || *got != *tt.want):
+				t.Fatalf("repetition penalty = %v, want %v", got, *tt.want)
+			}
+		})
 	}
 }
 
@@ -2042,7 +2297,7 @@ func TestChatCompletions_CancelledNonStreamDoesNotPersistBlankTurn(t *testing.T)
 	)
 
 	messages := parseMessages(store.sessions["session-1"].Message)
-	if len(messages) != 2 || messages[1]["role"] != "user" {
+	if len(messages) != 1 || messages[0]["content"] != "hello" {
 		t.Fatalf("unexpected messages after cancellation: %v", messages)
 	}
 }

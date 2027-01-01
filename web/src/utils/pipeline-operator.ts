@@ -539,6 +539,30 @@ export function normalizeOperatorForm(
   }
 }
 
+function mergeParserSetups(
+  baselineSetups: Record<string, any>[],
+  overrideSetups: Record<string, any>[] | undefined,
+): Record<string, any>[] {
+  if (!Array.isArray(overrideSetups) || overrideSetups.length === 0) {
+    return baselineSetups;
+  }
+  const overridesByFormat = new Map<string, Record<string, any>>();
+  for (const setup of overrideSetups) {
+    if (typeof setup?.fileFormat === 'string' && setup.fileFormat) {
+      overridesByFormat.set(setup.fileFormat, setup);
+    }
+  }
+  if (overridesByFormat.size === 0) {
+    return baselineSetups;
+  }
+  // Keep every baseline fileFormat so sparse configs never hide template
+  // formats, while letting a present override stand whole so cleared optional
+  // fields (e.g. mineru_lang or pages) are not resurrected from baseline.
+  return baselineSetups.map(
+    (baseSetup) => overridesByFormat.get(baseSetup.fileFormat) ?? baseSetup,
+  );
+}
+
 // A DSL-built Parser node may carry a resolved vision model (the tenant default,
 // filled before the form mounts). An empty saved model means "use the workspace
 // default", so it must not mask that resolved model in the form.
@@ -554,9 +578,21 @@ export function mergePipelineOperatorForm(
       applyExtractorDefinition(values, nodeForm),
     );
   }
+  const hasExplicitSetups =
+    Array.isArray(values.setups) && values.setups.length > 0;
+  const nextValues =
+    operatorType === Operator.Parser &&
+    !hasExplicitSetups &&
+    Array.isArray(nodeForm?.setups) &&
+    nodeForm.setups.length > 0
+      ? {
+          ...values,
+          setups: nodeForm.setups,
+        }
+      : values;
   const merged = normalizeOperatorForm(operatorId, {
     ...chunkerImageValues(nodeForm ?? {}),
-    ...values,
+    ...nextValues,
   });
   if (operatorType !== Operator.Parser) {
     return merged;
@@ -574,16 +610,26 @@ export function mergePipelineOperatorForm(
 export function buildOperatorNode(
   dslNode: RAGFlowNodeType,
   pipelineParserConfig: Record<string, any> = {},
-  components?: DSLComponents,
+  components: DSLComponents = {},
 ): RAGFlowNodeType {
   const operatorId = dslNode.id;
   const operatorType = getOperatorType(operatorId, components);
 
-  // Form-format config from DSL graph
-  const configFromDsl = dslNode.data?.form;
+  // Template parameters live in dsl.components[id].obj.params; the older canvas
+  // snapshots also mirror them onto the node at data.form. Both are read so a
+  // builtin template's node selection (e.g. the Compiler's
+  // builtin_compiler_id) is not lost when only the components carry it.
+  const componentParams =
+    components?.[operatorId]?.obj?.params ??
+    (
+      components?.[operatorId] as
+        | { params?: Record<string, unknown> }
+        | undefined
+    )?.params;
 
   const rawForm = {
-    ...configFromDsl, // template defaults from DSL (form format)
+    ...transformApiConfigToForm(operatorType, componentParams),
+    ...dslNode.data?.form, // node-local defaults (form format)
   };
 
   if (!isEmpty(pipelineParserConfig)) {
@@ -601,14 +647,25 @@ export function buildOperatorNode(
         metadata: pipelineParserConfig.metadata,
       };
     }
-    // user overrides from API (now also form format)
-    Object.assign(
-      rawForm,
+    if (apiConfig !== undefined) {
+      // user overrides from API (now also form format)
       // Normalize after merging so sparse overrides inherit the template's windows and delimiters.
-      operatorType === Operator.TokenChunker
-        ? tokenChunkerFormFields(apiConfig)
-        : transformApiConfigToForm(operatorType, apiConfig),
-    );
+      const converted =
+        operatorType === Operator.TokenChunker
+          ? tokenChunkerFormFields(apiConfig)
+          : transformApiConfigToForm(operatorType, apiConfig);
+      if (
+        operatorType === Operator.Parser &&
+        Array.isArray(rawForm.setups) &&
+        rawForm.setups.length > 0
+      ) {
+        Object.assign(rawForm, converted, {
+          setups: mergeParserSetups(rawForm.setups, converted.setups),
+        });
+      } else {
+        Object.assign(rawForm, converted);
+      }
+    }
   }
 
   return {
@@ -646,10 +703,21 @@ export function buildPipelineOperatorNodes(
     sourceToTarget.set(edge.source, edge.target);
   }
 
-  // Follow the chain starting from File, collecting node IDs in order
+  // Follow the chain from its root, collecting node IDs in order. Dataset
+  // pipelines start at File; other families (memory pipelines) start at their
+  // own entry node, so the root is "the node no edge points at", with File
+  // preferred when present.
+  const incoming = new Set(dsl.graph.edges.map((edge) => edge.target));
+  const roots = dsl.graph.nodes
+    .map((node) => node.id)
+    .filter((id) => !incoming.has(id));
   const orderedIds: string[] = [];
-  let currentId: string | undefined = FileNodeId;
-  while (currentId) {
+  const visited = new Set<string>();
+  let currentId: string | undefined = roots.includes(FileNodeId)
+    ? FileNodeId
+    : roots[0];
+  while (currentId && !visited.has(currentId)) {
+    visited.add(currentId);
     orderedIds.push(currentId);
     currentId = sourceToTarget.get(currentId);
   }
@@ -660,9 +728,13 @@ export function buildPipelineOperatorNodes(
     nodeById.set(node.id, node);
   }
 
-  // Map ordered IDs to nodes, excluding File
+  // Map ordered IDs to nodes, excluding the entry nodes: they carry no operator
+  // form. File starts a document pipeline, MemoryMessage a memory pipeline.
   const orderedNodes = orderedIds
-    .filter((id) => id !== FileNodeId)
+    .filter(
+      (id) =>
+        id !== FileNodeId && getOperatorType(id) !== Operator.MemoryMessage,
+    )
     .map((id) => nodeById.get(id))
     .filter((node): node is RAGFlowNodeType => node !== undefined)
     .map((node) =>

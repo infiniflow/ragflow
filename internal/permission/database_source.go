@@ -1015,6 +1015,7 @@ func datasetResource(dataset *entity.Knowledgebase, _ map[string]string) Resourc
 	}
 	return Resource{
 		Ref:               ResourceRef{Kind: ResourceKindDataset, ID: dataset.ID},
+		datasetID:         dataset.ID,
 		TenantID:          dataset.TenantID,
 		CreatedBy:         dataset.CreatedBy,
 		OwnerUserID:       ownerUserID,
@@ -1033,6 +1034,7 @@ func documentResource(document *entity.Document, dataset *entity.Knowledgebase, 
 		ownerUserID = strings.TrimSpace(document.CreatedBy)
 	}
 	return Resource{
+		datasetID:         dataset.ID,
 		Ref:               ResourceRef{Kind: ResourceKindDocument, ID: document.ID},
 		TenantID:          datasetAccess.TenantID,
 		CreatedBy:         document.CreatedBy,

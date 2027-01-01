@@ -79,7 +79,7 @@ export const typeMap = {
   email: t('flow.logTimeline.email'),
   httpRequest: t('flow.logTimeline.httpRequest'),
   wenCai: t('flow.logTimeline.wenCai'),
-  yahooFinance: t('flow.logTimeline.yahooFinance'),
+  yahooFinance: t('flow.logTimeline.wenCai'),
   userFillUp: t('flow.logTimeline.userFillUp'),
 };
 export const toLowerCaseStringAndDeleteChar = (
@@ -325,7 +325,7 @@ export const WorkFlowTimeline = ({
                       {isShare && x.data?.thoughts && (
                         <AccordionContent>
                           <div className="space-y-2">
-                            <div className="w-full h-[200px] break-words overflow-auto scrollbar-auto p-2 bg-muted">
+                            <div className="w-full h-[200px] break-words overflow-auto scrollbar-auto p-2 bg-bg-card">
                               <HighLightMarkdown>
                                 {x.data.thoughts || ''}
                               </HighLightMarkdown>

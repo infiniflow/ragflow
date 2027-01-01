@@ -92,6 +92,53 @@ export const AgentOperatorList = [
   Operator.Agent,
 ];
 
+export const SearchToolOperators = [
+  Operator.TavilySearch,
+  Operator.TavilyExtract,
+  Operator.QueritContents,
+  Operator.QueritSearch,
+  Operator.Google,
+  Operator.DuckDuckGo,
+  Operator.Wikipedia,
+  Operator.SearXNG,
+  Operator.KeenableSearch,
+  Operator.YouComSearch,
+  Operator.SofyaSearch,
+  Operator.Search1APISearch,
+  Operator.Search1APICrawl,
+  Operator.SearchApiSearch,
+  Operator.SerpWizSearch,
+  Operator.TinyFishSearch,
+  Operator.OctenSearch,
+  Operator.ExaSearch,
+  Operator.AutomatioSearch,
+  Operator.GainflowSearch,
+  Operator.BattleTraining,
+  Operator.SpecStreamSearch,
+  Operator.SpecStreamExtract,
+  Operator.ScrapeDoExtract,
+  Operator.AnySearchSearch,
+  Operator.AnySearchDiscover,
+  Operator.AnySearchExtract,
+  Operator.Datacircle,
+  Operator.YahooFinance,
+  Operator.PubMed,
+  Operator.BGPT,
+  Operator.GoogleScholar,
+  Operator.ArXiv,
+  Operator.WenCai,
+];
+
+export const CanvasToolOperators = [
+  ...SearchToolOperators.filter((x) => x !== Operator.AnySearchDiscover),
+  Operator.PerplexitySearch,
+  Operator.ExeSQL,
+  Operator.Email,
+  Operator.GitHub,
+  Operator.Invoke,
+  Operator.DocGenerator,
+];
+
 export const DataOperationsOperatorOptions = [
   ComparisonOperator.Equal,
   ComparisonOperator.NotEqual,
@@ -405,12 +452,36 @@ export enum SearchApiTimePeriod {
   LastYear = 'last_year',
 }
 
-export const initialSearchApiValues = {
+function createGoogleSearchInitialValues() {
+  return {
+    api_key: '',
+    query: AgentGlobals.SysQuery,
+    time_period: SearchApiTimePeriod.Any,
+    country: 'us',
+    language: 'en',
+    top_n: 10,
+    outputs: {
+      formalized_content: {
+        value: '',
+        type: 'string',
+      },
+      json: {
+        value: [],
+        type: 'Array<Object>',
+      },
+    },
+  };
+}
+
+export const initialSearchApiValues = createGoogleSearchInitialValues();
+
+export const initialSerpWizSearchValues = createGoogleSearchInitialValues();
+
+export const initialAutomatioSearchValues = {
   api_key: '',
   query: AgentGlobals.SysQuery,
-  time_period: SearchApiTimePeriod.Any,
-  country: 'us',
-  language: 'en',
+  country: '',
+  language: '',
   top_n: 10,
   outputs: {
     formalized_content: {
@@ -437,6 +508,73 @@ export const initialOctenSearchValues = {
   query: AgentGlobals.SysQuery,
   time_range: OctenTimeRange.Any,
   top_n: 5,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
+export enum BattleTrainingOperation {
+  Ladder = 'ladder',
+  Bot = 'bot',
+  Matches = 'matches',
+  Live = 'live',
+}
+
+export const initialBattleTrainingValues = {
+  query: AgentGlobals.SysQuery,
+  operation: BattleTrainingOperation.Ladder,
+  bot_name: '',
+  top_n: 20,
+  outputs: {
+    formalized_content: { value: '', type: 'string' },
+    json: { value: {}, type: 'object' },
+  },
+};
+
+export enum GainflowFreshness {
+  Any = 'any',
+  Day = 'day',
+  Week = 'week',
+  Month = 'month',
+  Year = 'year',
+}
+
+export const initialGainflowSearchValues = {
+  api_key: '',
+  query: AgentGlobals.SysQuery,
+  freshness: GainflowFreshness.Any,
+  top_n: 5,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
+export enum ExaSearchType {
+  Auto = 'auto',
+  Lite = 'lite',
+}
+
+export const initialExaSearchValues = {
+  api_key: '',
+  query: AgentGlobals.SysQuery,
+  search_type: ExaSearchType.Auto,
+  include_domains: [] as string[],
+  exclude_domains: [] as string[],
+  top_n: 10,
   outputs: {
     formalized_content: {
       value: '',
@@ -495,6 +633,23 @@ export const initialSpecStreamExtractValues = {
   api_key: '',
   url: '',
   outputs: {
+    json: {
+      value: {},
+      type: 'object',
+    },
+  },
+};
+
+export const initialScrapeDoExtractValues = {
+  api_key: '',
+  url: '',
+  render: false,
+  super: false,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
     json: {
       value: {},
       type: 'object',
@@ -771,11 +926,6 @@ export const initialCrawlerValues = {
   extract_type: 'markdown',
   query: '',
 };
-
-export const InvokeParameterTypeOptions = [
-  { label: 'String', value: 'string' },
-  { label: 'Object', value: 'object' },
-];
 
 export const initialInvokeValues = {
   url: '',
@@ -1120,10 +1270,16 @@ export const RestrictedUpstreamMap = {
   [Operator.Search1APISearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.Search1APICrawl]: [Operator.Begin],
   [Operator.SearchApiSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.SerpWizSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.TinyFishSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.OctenSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.ExaSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.AutomatioSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.GainflowSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.BattleTraining]: [Operator.Begin, Operator.Retrieval],
   [Operator.SpecStreamSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.SpecStreamExtract]: [Operator.Begin],
+  [Operator.ScrapeDoExtract]: [Operator.Begin],
   [Operator.AnySearchSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.AnySearchExtract]: [Operator.Begin],
   [Operator.Datacircle]: [Operator.Begin, Operator.Retrieval],
@@ -1190,9 +1346,15 @@ export const NodeMap = {
   [Operator.Search1APICrawl]: 'ragNode',
   [Operator.TinyFishSearch]: 'ragNode',
   [Operator.SearchApiSearch]: 'ragNode',
+  [Operator.SerpWizSearch]: 'ragNode',
   [Operator.OctenSearch]: 'ragNode',
+  [Operator.ExaSearch]: 'ragNode',
+  [Operator.AutomatioSearch]: 'ragNode',
+  [Operator.GainflowSearch]: 'ragNode',
+  [Operator.BattleTraining]: 'ragNode',
   [Operator.SpecStreamSearch]: 'ragNode',
   [Operator.SpecStreamExtract]: 'ragNode',
+  [Operator.ScrapeDoExtract]: 'ragNode',
   [Operator.AnySearchSearch]: 'ragNode',
   [Operator.AnySearchExtract]: 'ragNode',
   [Operator.Datacircle]: 'ragNode',
@@ -1226,6 +1388,10 @@ export const NodeMap = {
   [Operator.ManualChunker]: 'chunkerNode',
   [Operator.Extractor]: 'contextNode',
   [Operator.Compiler]: 'compilationNode',
+  // The memory pipeline's message node: Begin feeds it the conversation of the
+  // memory task, and it cuts that conversation into the windows the compiler
+  // batches over. It is not a begin node — Begin is.
+  [Operator.MemoryMessage]: 'memoryMessageNode',
   [Operator.DataOperations]: 'dataOperationsNode',
   [Operator.ListOperations]: 'listOperationsNode',
   [Operator.VariableAssigner]: 'variableAssignerNode',

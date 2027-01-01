@@ -19,7 +19,6 @@ package common
 // ResolveReferenceMetadata resolves metadata include/fields from request and
 // optional config. Request values take precedence over config values.
 // Supports legacy request keys: include_metadata / metadata_fields.
-// Python equivalent: api/utils/reference_metadata_utils.py::resolve_reference_metadata_preferences()
 func ResolveReferenceMetadata(requestPayload, configPayload map[string]interface{}) (bool, []string) {
 	resolved := make(map[string]interface{})
 

@@ -15,12 +15,13 @@
  */
 
 import { type SelectWithSearchFlagOptionType } from '@/components/originui/select-with-search';
-import { KnowledgeGraphView } from '@/components/structure-graph/knowledge-graph-view';
 import {
   findEntityDisplayNameByKeyword,
   getEntityDisplayName,
 } from '@/components/structure-graph/adapters';
+import { OntologySummary } from '@/components/structure-graph/ontology-model-graph/ontology-summary';
 import { RepresentationRenderer } from '@/components/structure-graph/representation-renderer';
+import { GraphDetailContent } from '@/ee/pages/dataset/compilation/graph-detail-content';
 import {
   useGenerateStatus,
   useTraceRunData,
@@ -137,8 +138,16 @@ export function DatasetStructureView({
   return (
     <CompilationViewLayout {...viewProps}>
       <div className="flex-1 min-h-0 flex flex-col">
+        {kind === ViewMode.Ontology && (
+          // The ontology's numbers are page-level information, so they are laid
+          // out here rather than floated over the canvas. Shrunk-to-content: the
+          // canvas row below is `flex-1`, so nothing here may grow.
+          <div className="flex shrink-0 flex-col gap-2 px-4 pt-3">
+            <OntologySummary graph={template?.ontology} />
+          </div>
+        )}
         {kind === ViewMode.Graph ? (
-          <KnowledgeGraphView
+          <GraphDetailContent
             template={template}
             entityOptions={entityOptions}
             searchValue={selectedEntityName || graphKeywords}
@@ -156,6 +165,10 @@ export function DatasetStructureView({
               highlightNodeId={selectedEntityName || null}
               totalEntities={data?.total_entities}
               returnedEntities={data?.returned_entities}
+              // The ontology ABox reads the index directly, so it needs the scope
+              // the page is already showing.
+              datasetId={knowledgeBaseId}
+              templateId={template?.template_id}
             />
           </>
         )}

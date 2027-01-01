@@ -31,6 +31,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"strings"
 	"testing"
 
 	"ragflow/internal/agent/runtime"
@@ -238,6 +239,28 @@ func TestNewNLPRetrievalAdapter_NilService(t *testing.T) {
 	}
 	if !errors.Is(err, ErrRetrievalServiceMissing) {
 		t.Errorf("err = %v, want ErrRetrievalServiceMissing", err)
+	}
+}
+
+func TestRetrievalUserPrefixRequiresRoleDelimiter(t *testing.T) {
+	for _, tc := range []struct{ query, want string }{
+		{"user", "user"},
+		{"username reset", "username reset"},
+		{"user_id", "user_id"},
+		{"User guide", "User guide"},
+		{"user\u3000指南", "user\u3000指南"},
+		{"user:guide", "guide"},
+		{"User: username reset", "username reset"},
+		{"USER ：\t用户指南", "用户指南"},
+		{"user\u3000：指南", "指南"},
+		{"USER\u00a0:\u3000guide", "guide"},
+		{"user:\u3000：\t指南", "指南"},
+		{"user::  guide", "guide"},
+		{"find user: admin", "find user: admin"},
+	} {
+		if got := retrievalUserPrefixPattern.ReplaceAllString(tc.query, ""); got != tc.want {
+			t.Errorf("retrieval query %q became %q, want %q", tc.query, got, tc.want)
+		}
 	}
 }
 
@@ -709,5 +732,19 @@ func TestResolveRankFeature_ReturnsDetachedCopy(t *testing.T) {
 	}
 	if _, ok := requested["injected"]; ok {
 		t.Fatalf("caller map gained a key through the result: %v", requested)
+	}
+}
+
+func TestImageDescriptionAgent(t *testing.T) {
+	c := translateChunk(map[string]any{"chunk_id": "p", "content_with_weight": "original", "matched_image_descriptions": []string{"ERR_10086"}, "image_refs": []entity.ChunkImageRef{{ImageID: "kb-A", MatchRank: 1}}})
+	out := renderChunks([]RetrievalChunk{c}, "ERR_10086")
+	refs := referenceChunksFromRetrieval([]RetrievalChunk{c})
+	narrowed, _ := narrowByKeywords([]RetrievalChunk{c}, "ERR_10086")
+	result, err := marshalSearchResult(narrowed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(result), "ERR_10086") || !strings.Contains(out, "ERR_10086") || refs[0]["content"] != "original" || len(entity.DecodeChunkImageRefs(refs[0])) == 0 {
+		t.Fatalf("content=%q refs=%v", out, refs[0]["image_refs"])
 	}
 }

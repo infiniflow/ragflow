@@ -290,7 +290,7 @@ const Image = React.forwardRef<HTMLImageElement, IImage>(function Image(
     <div className="relative inline-block w-full">
       {imageElement}
       {previewButton}
-      <div className="absolute bottom-2 right-2 bg-accent-primary text-white px-2 py-0.5 rounded-xl text-xs font-normal backdrop-blur-sm">
+      <div className="absolute bottom-1 right-1 flex h-4 items-center rounded-full border-0.5 border-border-default bg-text-disabled px-1 text-xs font-light leading-none text-text-primary">
         {label}
       </div>
     </div>

@@ -14,7 +14,11 @@
  *  limitations under the License.
  */
 
-import { type ClickableNode } from '@/components/structure-graph/representation-renderer';
+import {
+  type ClickableEdge,
+  type ClickableNode,
+} from '@/components/structure-graph/representation-renderer';
+import { RepresentationContent } from './representation-content';
 import { CompilationTemplateKind } from '@/constants/compilation';
 import { useFetchDocumentClaims } from '@/hooks/use-document-request';
 import { memo, useCallback, useEffect, useState } from 'react';
@@ -23,7 +27,7 @@ import type {
   EvidencePanelState,
 } from './components/claim-list';
 import { useGraphEntitySearch } from './hooks/use-graph-entity-search';
-import { RepresentationContent } from './representation-content';
+import { useGetKnowledgeSearchParams } from '@/hooks/route-hook';
 
 export type {
   ClaimsPanelState,
@@ -40,13 +44,29 @@ interface RepresentationProps {
   // decides where to render it.
   onClaimsPanelChange?: (panel: ClaimsPanelState | null) => void;
   onEvidencePanelChange?: (panel: EvidencePanelState | null) => void;
+  onEdgeClick?: (edge: ClickableEdge) => void;
+  canEditDocument?: boolean;
+  datasetId?: string;
+  documentId?: string;
 }
 
 function Representation({
   graphSearch,
   onClaimsPanelChange,
   onEvidencePanelChange,
+  onEdgeClick,
+  canEditDocument,
+  datasetId,
+  documentId,
 }: RepresentationProps) {
+  // Both halves of the scope: the panel shows ONE document, so the ontology ABox
+  // has to be narrowed the same way. Without the document id the panel would
+  // list rows from other documents under this document's heading.
+  const { knowledgeId, documentId: routeDocumentId } =
+    useGetKnowledgeSearchParams();
+  datasetId = datasetId ?? knowledgeId;
+  documentId = documentId ?? routeDocumentId;
+
   const [claimsLeaf, setClaimsLeaf] = useState<ClickableNode | null>(null);
   const [evidenceDetail, setEvidenceDetail] = useState<ClickableNode | null>(
     null,
@@ -71,8 +91,8 @@ function Representation({
   // that actually produce claim rows. Right now that's page_index (titles
   // + claim/fact/conclusion entities with gate-verified evidence) and tree
   // (RAPTOR leaf clusters with harvested claims). Other templates
-  // (knowledge_graph, mind_map, timeline, wiki, session_graph,
-  // session_essence, empty) emit no claim rows at all, so opening the
+  // (knowledge_graph, mind_map, timeline, wiki, memory_facts,
+  // memory_notes, empty) emit no claim rows at all, so opening the
   // panel for them would only ever show the empty state.
   const supportsClaims =
     selectedTemplate?.kind === CompilationTemplateKind.PageIndex ||
@@ -191,10 +211,14 @@ function Representation({
     <RepresentationContent
       graphSearch={graphSearch}
       onNodeClick={handleNodeClickWithClaims}
+      onEdgeClick={onEdgeClick}
+      canEditDocument={canEditDocument}
+      datasetId={datasetId}
+      documentId={documentId}
     />
   );
 }
 
 export default memo(Representation);
 
-export type { ClickableNode };
+export type { ClickableEdge, ClickableNode };

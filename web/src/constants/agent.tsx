@@ -144,10 +144,16 @@ export enum Operator {
   Search1APISearch = 'Search1APISearch',
   Search1APICrawl = 'Search1APICrawl',
   SearchApiSearch = 'SearchApiSearch',
+  SerpWizSearch = 'SerpWizSearch',
   TinyFishSearch = 'TinyFishSearch',
   OctenSearch = 'OctenSearch',
+  ExaSearch = 'ExaSearch',
+  AutomatioSearch = 'AutomatioSearch',
+  GainflowSearch = 'GainflowSearch',
+  BattleTraining = 'BattleTraining',
   SpecStreamSearch = 'SpecStreamSearch',
   SpecStreamExtract = 'SpecStreamExtract',
+  ScrapeDoExtract = 'ScrapeDoExtract',
   AnySearchSearch = 'AnySearchSearch',
   AnySearchDiscover = 'AnySearchDiscover',
   AnySearchExtract = 'AnySearchExtract',
@@ -174,6 +180,10 @@ export enum Operator {
   PageChunker = 'PageChunker',
   Extractor = 'Extractor',
   Compiler = 'Compiler',
+  // MemoryMessage starts a memory pipeline: it publishes the conversation a
+  // memory task is processing instead of resolving a document, which is what
+  // File does for a document pipeline.
+  MemoryMessage = 'MemoryMessage',
   Loop = 'Loop',
   LoopStart = 'LoopItem',
   ExitLoop = 'ExitLoop',

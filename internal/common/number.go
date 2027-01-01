@@ -22,10 +22,10 @@ import (
 	"strings"
 )
 
-// PyFloat64 is a float64 that serializes to JSON using the same format as Python's json.dumps.
-// Python prints the shortest digits that round-trip (repr), in positional form with a
-// trailing ".0" for whole numbers, and in exponent form only when the decimal exponent
-// is below -4 or at least 16 (1e-05, 1e+16).
+// PyFloat64 is a float64 that serializes to JSON using the shortest digits
+// that round-trip, in positional form with a trailing ".0" for whole
+// numbers, and in exponent form only when the decimal exponent is below -4
+// or at least 16 (1e-05, 1e+16).
 type PyFloat64 float64
 
 // MarshalJSON implements the json.Marshaler interface for PyFloat64.
@@ -46,9 +46,9 @@ func (f PyFloat64) MarshalJSON() ([]byte, error) {
 	return []byte(s), nil
 }
 
-// ConvertFloatsToPyFormat recursively converts all float64 values in nested
-// map[string]interface{} and []interface{} structures to PyFloat64, ensuring
-// Python-compatible JSON serialization. Typed float slices ([]float64,
+// ConvertFloatsToPyFormat recursively converts all float64 and float32 values
+// in nested map[string]interface{} and []interface{} structures to PyFloat64
+// for consistent JSON float formatting. Typed float slices ([]float64,
 // []float32, and their nested variants) are also handled so common vector
 // payload shapes don't fall through to Go's default float formatting.
 func ConvertFloatsToPyFormat(v interface{}) interface{} {

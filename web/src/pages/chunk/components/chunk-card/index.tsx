@@ -128,8 +128,8 @@ const ChunkCard = ({
       as="article"
       onClick={handleCardClick}
       className={classNames(
-        'group relative flex-none cursor-pointer p-3 pt-6 shadow-none transition-colors hover:border-border-default',
-        selected && 'bg-text-primary/15',
+        'group relative flex-none cursor-pointer rounded-xl p-3 pt-6 shadow-none transition-colors hover:border-[1px] hover:border-border-default',
+        selected && 'border-[1px] border-border-default',
       )}
     >
       {/* Corner row: the chunk type, then the entry into its details, which
@@ -145,7 +145,9 @@ const ChunkCard = ({
         border-l-0.5 border-b-0.5 border-border-button"
       >
         <span className="shrink-0 pl-4 py-1 mr-2">
-          {t(`chunk.docType.${chunkType}`)}
+          {item.source_image_id
+            ? t('chunk.imageDescription')
+            : t(`chunk.docType.${chunkType}`)}
         </span>
         <ChunkDetailEntry chunk={item} />
       </div>
@@ -188,12 +190,20 @@ const ChunkCard = ({
           </Tooltip>
         )}
 
-        <section className={cn(styles.content, 'flex-1')}>
+        <section
+          className={cn(styles.content, 'flex-1 text-sm text-text-secondary')}
+        >
           <ChunkImages
             content={item.content_with_weight}
-            refs={item.image_refs}
+            refs={
+              item.source_image_id && item.mom_id
+                ? [{ image_id: item.source_image_id, text_offset: 0 }]
+                : item.image_refs
+            }
             documentId={item.doc_id}
-            chunkId={item.chunk_id}
+            chunkId={
+              item.source_image_id && item.mom_id ? item.mom_id : item.chunk_id
+            }
             showExcerpt={textMode === ChunkTextMode.Ellipse}
           >
             <div

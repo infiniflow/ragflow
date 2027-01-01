@@ -17,6 +17,7 @@
 package component
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -40,6 +41,35 @@ func TestLimitCitationSources_StopsAtBudget(t *testing.T) {
 	}
 	if all := limitCitationSources(sources, first+second+1); len(all) != 2 {
 		t.Fatalf("kept = %d, want 2", len(all))
+	}
+}
+
+func TestLimitCitationSources_OverlappingSearchAndRetrieval(t *testing.T) {
+	a := prompts.CitationSource{ID: "a", Content: "alpha"}
+	b := prompts.CitationSource{ID: "b", Content: "beta"}
+	budget := tokenizer.NumTokensFromString(a.ID) + tokenizer.NumTokensFromString(a.Content) +
+		tokenizer.NumTokensFromString(b.ID) + tokenizer.NumTokensFromString(b.Content)
+
+	// Search found a, and the canvas already holds a and b.
+	kept := limitCitationSources([]prompts.CitationSource{a, a, b}, budget)
+	if !slices.Equal(kept, []prompts.CitationSource{a, b}) {
+		t.Fatalf("kept = %v, want a and b once each", kept)
+	}
+	_, ids := prompts.CitationPlusPrompt(kept)
+	if got := filterCitationMarkers("answer [ID:b][ID:unknown]", ids); got != "answer [ID:b]" {
+		t.Fatalf("filtered answer = %q", got)
+	}
+}
+
+func TestLimitCitationSources_PreservesDistinctPassages(t *testing.T) {
+	sources := []prompts.CitationSource{
+		{ID: "a", Content: "Shuttle schedule"},
+		{ID: "a", Content: "Shuttle fares"},
+		{ID: "b", Content: "Shuttle schedule"},
+		{ID: " a ", Content: "Shuttle schedule"},
+	}
+	if got := limitCitationSources(sources, 100); !slices.Equal(got, sources[:3]) {
+		t.Fatalf("kept = %v, want the first three distinct passages in order", got)
 	}
 }
 
@@ -220,7 +250,7 @@ func TestApplyCitationGrounding_FiltersUnknownIDs(t *testing.T) {
 		streamed += content
 	})
 
-	got, err := applyCitationGrounding(ctx, nil, AgentParam{ModelID: "stub", Cite: true}, "original", []prompts.CitationSource{
+	got, err := applyCitationGrounding(ctx, nil, AgentParam{ModelID: "stub", Cite: true}, "original", "", []prompts.CitationSource{
 		{ID: "good", Content: "source body"},
 	})
 	if err != nil {

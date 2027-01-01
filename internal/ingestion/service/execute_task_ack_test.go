@@ -42,6 +42,7 @@ import (
 // that the heartbeat must be stopped and waited on before settling.
 type fakeTaskHandle struct {
 	msg        common.TaskMessage
+	last       bool
 	acks       atomic.Int64
 	nacks      atomic.Int64
 	inProgress atomic.Int64
@@ -53,6 +54,7 @@ type fakeTaskHandle struct {
 
 func (f *fakeTaskHandle) GetMessage() common.TaskMessage { return f.msg }
 func (f *fakeTaskHandle) Subject() string                { return "" }
+func (f *fakeTaskHandle) LastDelivery() bool             { return f.last }
 
 func (f *fakeTaskHandle) Ack() error {
 	f.mu.Lock()
@@ -469,7 +471,7 @@ func TestSettleMessage_DBTruthOverridesBodyReturn(t *testing.T) {
 	// recovery where markFailed succeeded: the task is terminal (FAILED)
 	// but the body signals non-terminal.
 	body := func(ctx context.Context) bool {
-		ingestor.markFailed(ctx, taskID, "")
+		ingestor.markFailed(ctx, taskCtx.IngestionTask, "")
 		return false
 	}
 

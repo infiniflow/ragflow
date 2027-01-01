@@ -81,6 +81,8 @@ extern int              FPDFPageObj_GetBounds(FPDF_PAGEOBJECT page_object,
                                               float* left, float* bottom,
                                               float* right, float* top);
 extern int              FPDFPageObj_GetMatrix(FPDF_PAGEOBJECT page_object, FS_MATRIX* matrix);
+extern int FPDFPageObj_GetStrokeColor(FPDF_PAGEOBJECT, unsigned int*, unsigned int*, unsigned int*, unsigned int*);
+extern int FPDFPageObj_GetFillColor(FPDF_PAGEOBJECT, unsigned int*, unsigned int*, unsigned int*, unsigned int*);
 extern int              FPDFPageObj_GetStrokeWidth(FPDF_PAGEOBJECT page_object, float* width);
 extern int              FPDFPath_GetDrawMode(FPDF_PAGEOBJECT path, int* fillmode, int* stroke);
 extern int              FPDFPath_CountSegments(FPDF_PAGEOBJECT path);
@@ -146,15 +148,17 @@ type PathSegment struct {
 // PathBox describes one visible vector path in top-left display coordinates,
 // carrying both its bounding box and its transformed vector segments.
 type PathBox struct {
-	X0             float64
-	X1             float64
-	Top            float64
-	Bottom         float64
-	HasStroke      bool
-	HasFill        bool
-	OperationCount int
-	StrokeWidth    float64
-	Segments       []PathSegment
+	X0     float64
+	X1     float64
+	Top    float64
+	Bottom float64
+	// #rrggbb in sRGB, empty for unavailable colors.
+	StrokeColor, FillColor string
+	HasStroke              bool
+	HasFill                bool
+	OperationCount         int
+	StrokeWidth            float64
+	Segments               []PathSegment
 }
 
 type pdfAffine struct {
@@ -502,6 +506,13 @@ func collectPageObjectPaths(obj C.FPDF_PAGEOBJECT, parent pdfAffine, xf displayT
 		}
 	case C.VECTOR_PAGEOBJ_PATH:
 		if path, ok := extractPathObject(obj, parent, xf); ok {
+			var r, g, b, a C.uint
+			if path.HasStroke && C.FPDFPageObj_GetStrokeColor(obj, &r, &g, &b, &a) != 0 {
+				path.StrokeColor = fmt.Sprintf("#%02x%02x%02x", r, g, b)
+			}
+			if path.HasFill && C.FPDFPageObj_GetFillColor(obj, &r, &g, &b, &a) != 0 {
+				path.FillColor = fmt.Sprintf("#%02x%02x%02x", r, g, b)
+			}
 			*out = append(*out, path)
 		}
 	}

@@ -19,10 +19,13 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cespare/xxhash/v2"
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/ingestion/chunkcache"
@@ -154,53 +157,55 @@ func cleanupTaskContext(taskID string) context.Context {
 	return ctx
 }
 
-func seedTaskManifests(t *testing.T, backend *cleanupFakeStore, taskID string) {
-	t.Helper()
-	ctx := cleanupTaskContext(taskID)
-	chunkcache.Set(ctx, backend, "kc:emb:chunk-1", "model result")
-	if _, err := mediacache.New(backend, taskID).Put(ctx, "html", "image/png", []byte("hello")); err != nil {
-		t.Fatalf("seed media cache: %v", err)
-	}
-	if len(backend.kv) != 2 || len(backend.sets) != 3 {
-		t.Fatalf("seeded state = %d values, %d sets, want 2 and 3", len(backend.kv), len(backend.sets))
-	}
+func mediaManifestKey(taskID string) string {
+	return fmt.Sprintf("mc:manifest:%x", xxhash.Sum64String(taskID))
 }
 
-func TestPurgeTaskStateWithBackendRemovesChunkAndMediaManifests(t *testing.T) {
+func TestPurgeTaskStateWithBackendPurgesOnlyMediaCache(t *testing.T) {
 	backend := newCleanupFakeStore()
 	ctx := cleanupTaskContext("task-1")
-	seedTaskManifests(t, backend, "task-1")
+	chunkcache.Set(ctx, backend, "kc:parser:doc-1", "parser payload")
+	chunkcache.Set(ctx, backend, "kc:parser-img:doc-1", "image bytes")
+	if _, err := mediacache.New(backend, "task-1").Put(ctx, "html", "image/png", []byte("hello")); err != nil {
+		t.Fatalf("seed media cache: %v", err)
+	}
 
 	if err := purgeTaskStateWithBackend(ctx, backend, "task-1"); err != nil {
 		t.Fatalf("purgeTaskStateWithBackend: %v", err)
 	}
-	if len(backend.kv) != 0 || len(backend.sets) != 0 {
-		t.Fatalf("state after purge = %v values, %v manifests, want empty", backend.kv, backend.sets)
+	if backend.kv["kc:parser:doc-1"] != "parser payload" || backend.kv["kc:parser-img:doc-1"] != "image bytes" {
+		t.Fatalf("reusable parser cache entries were purged: %v", backend.kv)
 	}
-}
-
-func TestPurgeTaskStateWithBackendJoinsErrorsAndStillPurgesMedia(t *testing.T) {
-	backend := newCleanupFakeStore()
-	ctx := cleanupTaskContext("task-1")
-	seedTaskManifests(t, backend, "task-1")
-	backend.failRead["kc:manifest:task-1"] = true
-
-	err := purgeTaskStateWithBackend(ctx, backend, "task-1")
-	if err == nil || !strings.Contains(err.Error(), "chunk cache manifest") {
-		t.Fatalf("error = %v, want the chunk manifest failure", err)
+	if _, exists := backend.sets["kc:manifest:task-1"]; exists {
+		t.Fatal("reusable cache wrote a task manifest")
 	}
 	for key := range backend.kv {
 		if strings.HasPrefix(key, "mc:") {
-			t.Fatalf("media value %s survived a failed chunk purge", key)
+			t.Fatalf("media value %s survived purge", key)
 		}
 	}
 	for key := range backend.sets {
 		if strings.HasPrefix(key, "mc:") {
-			t.Fatalf("media manifest %s survived a failed chunk purge", key)
+			t.Fatalf("media manifest %s survived purge", key)
 		}
 	}
-	if !backend.sets["kc:manifest:task-1"]["kc:emb:chunk-1"] {
-		t.Fatal("failed chunk purge lost the chunk manifest it must retry")
+}
+
+func TestPurgeTaskStateWithBackendReturnsMediaErrors(t *testing.T) {
+	backend := newCleanupFakeStore()
+	ctx := cleanupTaskContext("task-1")
+	chunkcache.Set(ctx, backend, "kc:parser:doc-1", "parser payload")
+	if _, err := mediacache.New(backend, "task-1").Put(ctx, "html", "image/png", []byte("hello")); err != nil {
+		t.Fatalf("seed media cache: %v", err)
+	}
+	backend.failRead[mediaManifestKey("task-1")] = true
+
+	err := purgeTaskStateWithBackend(ctx, backend, "task-1")
+	if err == nil || !strings.Contains(err.Error(), "mediacache") {
+		t.Fatalf("error = %v, want media manifest failure", err)
+	}
+	if backend.kv["kc:parser:doc-1"] != "parser payload" {
+		t.Fatal("media purge failure removed reusable parser cache")
 	}
 }
 

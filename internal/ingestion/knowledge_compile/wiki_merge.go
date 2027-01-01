@@ -18,6 +18,7 @@ package knowledge_compile
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"ragflow/internal/common"
@@ -26,22 +27,29 @@ import (
 
 const maxMergedWikiMarkdownBytes = 256 * 1024
 
+// errWikiMarkdownTruncated reports that a deterministic evidence union dropped
+// blocks beyond maxMergedWikiMarkdownBytes. Merge callers must fail rather than
+// persist or acknowledge a page missing evidence.
+var errWikiMarkdownTruncated = fmt.Errorf("knowledge_compile: merged wiki markdown truncated at %d bytes", maxMergedWikiMarkdownBytes)
+
 // wikiEntityMerge combines evidence for the same stable page without
 // using a page replacement consumer. Existing and incoming Markdown blocks are
-// retained deterministically; source provenance is unioned.
-func wikiEntityMerge(existing, incoming kccommon.Product) kccommon.Product {
+// retained deterministically; source provenance is unioned. The second result
+// reports whether the content cap dropped distinct evidence blocks.
+func wikiEntityMerge(existing, incoming kccommon.Product) (kccommon.Product, bool) {
 	if existing.ID == "" {
 		incoming.Merged = true
-		return incoming
+		return incoming, false
 	}
 	merged := existing
-	merged.Content = unionWikiMarkdown(existing.Content, incoming.Content)
+	content, truncated := unionWikiMarkdown(existing.Content, incoming.Content)
+	merged.Content = content
 	merged.Vector = incoming.Vector
 	merged.Meta = unionWikiProvenance(existing.Meta, incoming.Meta)
 	merged.ID = existing.ID
 	merged.DocID = existing.DocID
 	merged.Merged = true
-	return merged
+	return merged, truncated
 }
 
 // selectMergedWikiTopicPath chooses the materialized path with the strongest
@@ -99,16 +107,16 @@ func selectMergedWikiTopicPath(products []kccommon.Product) string {
 	return best.topic
 }
 
-func unionWikiMarkdown(left, right string) string {
+func unionWikiMarkdown(left, right string) (string, bool) {
 	left, right = strings.TrimSpace(left), strings.TrimSpace(right)
 	if left == "" {
-		return right
+		return right, false
 	}
 	if right == "" || left == right || strings.Contains(left, right) {
-		return left
+		return left, false
 	}
 	if strings.Contains(right, left) {
-		return right
+		return right, false
 	}
 	blocks := append(splitMarkdownBlocks(left), splitMarkdownBlocks(right)...)
 	seen := map[string]struct{}{}
@@ -123,13 +131,13 @@ func unionWikiMarkdown(left, right string) string {
 			continue
 		}
 		if length+len(block)+2 > maxMergedWikiMarkdownBytes {
-			break
+			return strings.Join(unique, "\n\n"), true
 		}
 		seen[key] = struct{}{}
 		unique = append(unique, key)
 		length += len(block) + 2
 	}
-	return strings.Join(unique, "\n\n")
+	return strings.Join(unique, "\n\n"), false
 }
 
 func splitMarkdownBlocks(markdown string) []string {
@@ -213,17 +221,22 @@ func isWikiGroup(g MergeGroup) bool {
 }
 
 // wikiMergeBatch folds every wiki-group candidate into its existing row while
-// retaining Markdown evidence and source provenance.
-func wikiMergeBatch(_ context.Context, groups []MergeGroup) []MergeGroup {
+// retaining Markdown evidence and source provenance. It fails when a union
+// would drop distinct evidence blocks.
+func wikiMergeBatch(_ context.Context, groups []MergeGroup) ([]MergeGroup, error) {
 	for gi := range groups {
 		existing := groups[gi].Existing
 		var distinct []kccommon.Product
 		duplicated := false
 		for _, cand := range groups[gi].Candidates {
+			var truncated bool
 			if isTopicPage(existing) && isTopicPage(cand) {
-				existing = mergeTopicPage(existing, cand)
+				existing, truncated = mergeTopicPage(existing, cand)
 			} else {
-				existing = wikiEntityMerge(existing, cand)
+				existing, truncated = wikiEntityMerge(existing, cand)
+			}
+			if truncated {
+				return nil, errWikiMarkdownTruncated
 			}
 			duplicated = true
 		}
@@ -231,5 +244,5 @@ func wikiMergeBatch(_ context.Context, groups []MergeGroup) []MergeGroup {
 		groups[gi].Duplicate = duplicated
 		groups[gi].Distinct = distinct
 	}
-	return groups
+	return groups, nil
 }
