@@ -3721,6 +3721,14 @@
             "url": "https://direct.beatapi.io/v1"
         },
         {
+            "name": "Sidehop",
+            "logo": "",
+            "tags": "LLM",
+            "status": "1",
+            "llm": [],
+            "url": "https://api.sidehop.com/v1"
+        },
+        {
             "name": "StepFun",
             "logo": "",
             "tags": "LLM,IMAGE2TEXT,SPEECH2TEXT,TTS",
