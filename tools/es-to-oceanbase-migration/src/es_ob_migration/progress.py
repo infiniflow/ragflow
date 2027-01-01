@@ -30,9 +30,10 @@ class MigrationProgress:
     # State for resume
     last_sort_values: list[Any] = field(default_factory=list)
     last_batch_ids: list[str] = field(default_factory=list)
+    failed_batch_ids: list[str] = field(default_factory=list)
 
     # Status
-    status: str = "pending"  # pending, running, completed, failed, paused
+    status: str = "pending"  # pending, running, completed, failed, partial, paused
     error_message: str = ""
 
     # Schema info
@@ -180,6 +181,14 @@ class ProgressManager:
         self.save_progress(progress)
         logger.error(f"Migration failed: {error}")
 
+    def mark_partial(self, progress: MigrationProgress, error: str):
+        """Mark migration as partially completed (some batches failed)."""
+        progress.status = "partial"
+        progress.error_message = error
+        progress.updated_at = datetime.utcnow().isoformat()
+        self.save_progress(progress)
+        logger.error(f"Migration partially completed: {error}")
+
     def mark_paused(self, progress: MigrationProgress):
         """Mark migration as paused (for resume later)."""
         progress.status = "paused"
@@ -192,7 +201,7 @@ class ProgressManager:
         progress = self.load_progress(es_index, ob_table)
         if not progress:
             return False
-        return progress.status in ("running", "paused", "failed")
+        return progress.status in ("running", "paused", "failed", "partial")
 
     def get_resume_info(self, es_index: str, ob_table: str) -> dict[str, Any] | None:
         """Get information needed to resume migration."""
@@ -205,6 +214,7 @@ class ProgressManager:
             "total_documents": progress.total_documents,
             "last_sort_values": progress.last_sort_values,
             "last_batch_ids": progress.last_batch_ids,
+            "failed_batch_ids": progress.failed_batch_ids,
             "schema_converted": progress.schema_converted,
             "table_created": progress.table_created,
             "indexes_created": progress.indexes_created,
