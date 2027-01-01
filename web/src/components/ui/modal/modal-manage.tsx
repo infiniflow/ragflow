@@ -14,6 +14,7 @@
  *  limitations under the License.
  */
 
+import { PersianDirectionProvider } from '@/components/persian-direction-provider';
 import { EnterpriseModalProvider } from '@/ee/components/modal-provider';
 import { ReactNode, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -91,9 +92,11 @@ export const createPortalModal = () => {
     };
     root?.render(
       isVisible ? (
-        <EnterpriseModalProvider>
-          <PortalModal {...modalParam} />
-        </EnterpriseModalProvider>
+        <PersianDirectionProvider>
+          <EnterpriseModalProvider>
+            <PortalModal {...modalParam} />
+          </EnterpriseModalProvider>
+        </PersianDirectionProvider>
       ) : null,
     );
   };

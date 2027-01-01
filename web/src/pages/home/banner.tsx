@@ -14,17 +14,19 @@
  *  limitations under the License.
  */
 
+import { persianDirection } from '@/utils/persian-direction';
 import { useTranslation } from 'react-i18next';
 import { BannerCarousel } from './banner-carousel';
 
 export function NextBanner() {
   const { t, i18n } = useTranslation();
+  const direction = persianDirection(i18n.resolvedLanguage);
 
   return (
     <div className="space-y-6">
       <h1
-        className="text-5xl leading-normal text-left"
-        dir={i18n.language?.startsWith('ar') ? 'rtl' : 'ltr'}
+        className={`text-5xl leading-normal ${direction === 'rtl' ? 'text-start' : 'text-left'}`}
+        dir={i18n.language?.startsWith('ar') ? 'rtl' : direction}
       >
         <span className="font-normal text-text-primary">
           {t('header.welcome')}{' '}
