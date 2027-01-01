@@ -14,12 +14,14 @@
  *  limitations under the License.
  */
 
+import { PromptIcon } from '@/assets/icon/next-icon';
 import CopyToClipboard from '@/components/copy-to-clipboard';
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
+import { useSetModalState } from '@/hooks/common-hooks';
 import { IRemoveMessageById } from '@/hooks/logic-hooks';
 import { cn } from '@/lib/utils';
 import { removeThinkSection } from '@/utils/chat';
@@ -36,6 +38,7 @@ import { RefObject, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { DeleteDropdownMenuItem } from '../delete-dropdown-menu-item';
 import FeedbackDialog from '../feedback-dialog';
+import { PromptDialog } from '../prompt-dialog';
 import { Button } from '../ui/button';
 import {
   DropdownMenu,
@@ -47,6 +50,7 @@ import { useRemoveMessage, useSendFeedback, useSpeech } from './hooks';
 interface IProps {
   messageId: string;
   content: string;
+  prompt?: string;
   showLikeButton: boolean;
   audioBinary?: string;
   showLoudspeaker?: boolean;
@@ -55,12 +59,18 @@ interface IProps {
 export const AssistantGroupButton = ({
   messageId,
   content,
+  prompt,
   audioBinary,
   showLikeButton,
   showLoudspeaker = true,
 }: IProps) => {
   const { visible, hideModal, showModal, onFeedbackOk, loading } =
     useSendFeedback(messageId);
+  const {
+    visible: promptVisible,
+    hideModal: hidePromptModal,
+    showModal: showPromptModal,
+  } = useSetModalState();
   const { t } = useTranslation();
   const { handleRead, ref, isPlaying } = useSpeech(content, audioBinary);
 
@@ -122,6 +132,16 @@ export const AssistantGroupButton = ({
             </Button>
           </>
         )}
+        {prompt && (
+          <Button
+            onClick={showPromptModal}
+            variant="transparent"
+            size="icon-xs"
+            className="border-0"
+          >
+            <PromptIcon style={{ fontSize: '16px' }} />
+          </Button>
+        )}
       </div>
       {visible && (
         <FeedbackDialog
@@ -130,6 +150,13 @@ export const AssistantGroupButton = ({
           onOk={onFeedbackOk}
           loading={loading}
         ></FeedbackDialog>
+      )}
+      {promptVisible && (
+        <PromptDialog
+          visible={promptVisible}
+          hideModal={hidePromptModal}
+          prompt={prompt}
+        ></PromptDialog>
       )}
     </>
   );

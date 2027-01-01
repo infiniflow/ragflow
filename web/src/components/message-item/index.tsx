@@ -347,6 +347,7 @@ const MessageItem = ({
                       <AssistantGroupButton
                         messageId={item.id}
                         content={messageContent}
+                        prompt={item.prompt}
                         showLikeButton={showLikeButton}
                         audioBinary={item.audio_binary}
                         showLoudspeaker={showLoudspeaker}
