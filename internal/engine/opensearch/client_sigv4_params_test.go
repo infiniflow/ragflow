@@ -145,31 +145,47 @@ func TestSigV4DoUpdateRetriesConflict(t *testing.T) {
 	}
 }
 
-func TestSigV4DoUpdateByQueryMovesConflictsToBody(t *testing.T) {
-	var query, body string
-	var refreshed bool
-	engine := newSigV4ParamEngine(t, refreshAwareHandler(&refreshed, func(w http.ResponseWriter, r *http.Request) {
-		query = r.URL.RawQuery
-		raw, _ := io.ReadAll(r.Body)
-		body = string(raw)
-		_, _ = w.Write([]byte(`{"updated":1}`))
-	}))
-
-	if _, err := engine.doUpdateByQuery(t.Context(), []string{"idx"}, strings.NewReader(`{"query":{"match_all":{}}}`)); err != nil {
-		t.Fatalf("doUpdateByQuery() error = %v", err)
-	}
-	if strings.Contains(query, "conflicts") || strings.Contains(query, "refresh") {
-		t.Fatalf("SigV4 update_by_query must not set conflicts/refresh in query, got %q", query)
-	}
-	var decoded map[string]interface{}
-	if err := json.Unmarshal([]byte(body), &decoded); err != nil {
-		t.Fatalf("decode update_by_query body: %v", err)
-	}
-	if decoded["conflicts"] != "proceed" {
-		t.Fatalf("conflicts = %#v, want proceed in body", decoded["conflicts"])
-	}
-	if !refreshed {
-		t.Fatal("expected explicit /_refresh after update_by_query")
+func TestSigV4UpdateByQueryPaths(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  func(*Engine) error
+	}{
+		{
+			name: "doUpdateByQuery",
+			run: func(e *Engine) error {
+				_, err := e.doUpdateByQuery(t.Context(), []string{"idx"}, strings.NewReader(`{"query":{"match_all":{}}}`))
+				return err
+			},
+		},
+		{
+			name: "updateChunksByQuery",
+			run: func(e *Engine) error {
+				return e.updateChunksByQuery(t.Context(), "idx", map[string]interface{}{"id": "c1"}, map[string]interface{}{"content_with_weight": "hello"})
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var query, body string
+			var refreshed bool
+			engine := newSigV4ParamEngine(t, refreshAwareHandler(&refreshed, func(w http.ResponseWriter, r *http.Request) {
+				query = r.URL.RawQuery
+				raw, _ := io.ReadAll(r.Body)
+				body = string(raw)
+				_, _ = w.Write([]byte(`{"updated":1}`))
+			}))
+			if err := tc.run(engine); err != nil {
+				t.Fatalf("update_by_query error = %v", err)
+			}
+			if strings.Contains(query, "conflicts") || strings.Contains(query, "refresh") || strings.Contains(query, "slices") {
+				t.Fatalf("SigV4 update_by_query must not set conflicts/refresh/slices in query, got %q", query)
+			}
+			if !strings.Contains(body, `"conflicts":"proceed"`) {
+				t.Fatalf("update_by_query body missing conflicts=proceed: %s", body)
+			}
+			if !refreshed {
+				t.Fatal("expected explicit /_refresh after update_by_query")
+			}
+		})
 	}
 }
 
@@ -218,31 +234,6 @@ func TestSigV4BodyHelpersPreserveLargeNumbers(t *testing.T) {
 	}
 	if !strings.Contains(string(updateBody), "9007199254740993") {
 		t.Fatalf("update body lost large integer precision: %s", updateBody)
-	}
-}
-
-func TestSigV4UpdateChunksByQueryUsesBodyConflicts(t *testing.T) {
-	var query, body string
-	var refreshed bool
-	engine := newSigV4ParamEngine(t, refreshAwareHandler(&refreshed, func(w http.ResponseWriter, r *http.Request) {
-		query = r.URL.RawQuery
-		raw, _ := io.ReadAll(r.Body)
-		body = string(raw)
-		_, _ = w.Write([]byte(`{"updated":1}`))
-	}))
-
-	err := engine.updateChunksByQuery(t.Context(), "idx", map[string]interface{}{"id": "c1"}, map[string]interface{}{"content_with_weight": "hello"})
-	if err != nil {
-		t.Fatalf("updateChunksByQuery() error = %v", err)
-	}
-	if strings.Contains(query, "conflicts") || strings.Contains(query, "refresh") || strings.Contains(query, "slices") {
-		t.Fatalf("SigV4 update_by_query must not set conflicts/refresh/slices in query, got %q", query)
-	}
-	if !strings.Contains(body, `"conflicts":"proceed"`) {
-		t.Fatalf("update_by_query body missing conflicts=proceed: %s", body)
-	}
-	if !refreshed {
-		t.Fatal("expected explicit /_refresh after update_by_query")
 	}
 }
 

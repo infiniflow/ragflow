@@ -579,21 +579,7 @@ func (e *Engine) applyChunksUpdateByQuery(ctx context.Context, indexName string,
 	if err != nil {
 		return err
 	}
-	return validateUpdateChunksByQueryResult(result, indexName)
-}
-
-func validateUpdateChunksByQueryResult(result map[string]interface{}, indexName string) error {
-	updated, ok := result["updated"]
-	if !ok {
-		return fmt.Errorf("update result for %s missing updated count", indexName)
-	}
-	timedOut, _ := result["timed_out"].(bool)
-	conflicts := numericValue(result["version_conflicts"])
-	failures, _ := result["failures"].([]interface{})
-	if timedOut || conflicts != 0 || len(failures) > 0 {
-		return fmt.Errorf("incomplete update for %s: updated=%v timed_out=%t version_conflicts=%v failures=%d", indexName, updated, timedOut, conflicts, len(failures))
-	}
-	return nil
+	return esoscommon.ValidateUpdateByQueryResult(indexName, result)
 }
 
 // DeleteChunks deletes chunks from a dataset index by condition and refreshes.

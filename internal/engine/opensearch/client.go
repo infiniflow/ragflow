@@ -767,7 +767,7 @@ func (e *Engine) doUpdateByQuery(ctx context.Context, indices []string, body io.
 	if err != nil {
 		return nil, fmt.Errorf("update_by_query request failed: %w", err)
 	}
-	if status >= 400 {
+	if status >= 300 {
 		return nil, fmt.Errorf("update_by_query error (status %d): %s", status, string(respBody))
 	}
 
