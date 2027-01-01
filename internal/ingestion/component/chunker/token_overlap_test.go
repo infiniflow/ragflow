@@ -145,3 +145,59 @@ func TestOverlapFitPrefixKeepsBoundaryMergedSuffix(t *testing.T) {
 		t.Fatalf("overlapFitPrefix = (%q, %d), want (%q, %d)", suffix, trimmed, " t", len([]rune(overlap))-2)
 	}
 }
+
+// overlapFitPrefixFullScan is the unbounded scan overlapFitPrefix must agree
+// with: the longest overlap suffix that fits in front of current.
+func overlapFitPrefixFullScan(overlap, current string, target int) (string, int) {
+	if tokenizeStr(overlap+current) <= target {
+		return overlap, 0
+	}
+	runes := []rune(overlap)
+	for c := 1; c <= len(runes); c++ {
+		if suffix := string(runes[c:]); tokenizeStr(suffix+current) <= target {
+			return suffix, c
+		}
+	}
+	return "", len(runes)
+}
+
+// TestOverlapFitPrefixMatchesFullScan: the windowed scan keeps the same
+// suffix as the full scan, including a run of spaces that BPE folds into a
+// few tokens (the full scan keeps 127 of the 129 spaces here).
+func TestOverlapFitPrefixMatchesFullScan(t *testing.T) {
+	cases := []struct {
+		overlap, current string
+		target           int
+	}{
+		{"x" + strings.Repeat(" ", 129), " ", 1},
+		{strings.Repeat("x", 300) + " t", "he he", 2},
+		{strings.Repeat("lorem ipsum ", 40), "dolor sit amet", 20},
+		{strings.Repeat("中文分词", 50), "测试", 30},
+		{strings.Repeat("ab ", 100) + strings.Repeat(" ", 40), "cd", 10},
+		{strings.Repeat("😀", 60), "x", 12},
+	}
+	for _, tc := range cases {
+		gotS, gotN := overlapFitPrefix(tc.overlap, tc.current, tc.target)
+		wantS, wantN := overlapFitPrefixFullScan(tc.overlap, tc.current, tc.target)
+		if gotS != wantS || gotN != wantN {
+			t.Errorf("overlapFitPrefix(%q, %q, %d) = (%q, %d), want (%q, %d)",
+				tc.overlap, tc.current, tc.target, gotS, gotN, wantS, wantN)
+		}
+	}
+}
+
+// TestOverlapFitPrefixUnderTargetIsNotQuadratic: a unit just under the target
+// leaves room for a token or two, so only the tail of the overlap needs a scan.
+func TestOverlapFitPrefixUnderTargetIsNotQuadratic(t *testing.T) {
+	overlap := strings.Repeat("中文 ", 2000)
+	current := strings.Repeat("lorem ", 200)
+	target := tokenizeStr(current) + 1
+	start := time.Now()
+	suffix, _ := overlapFitPrefix(overlap, current, target)
+	if n := tokenizeStr(suffix + current); n > target {
+		t.Fatalf("suffix+current has %d tokens, over the %d cap", n, target)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("overlapFitPrefix on a 6000-rune overlap took %v, want well under 2s", d)
+	}
+}
