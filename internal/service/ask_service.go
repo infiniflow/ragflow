@@ -204,15 +204,17 @@ func (s *AskService) run(ctx context.Context, llm StreamingLLM, question string,
 		s.sendOrCancel(out, AskDelta{Kind: AskDeltaError, Value: "retrieval failed"}, ctx)
 		return
 	}
-	if result == nil || len(result.Chunks) == 0 {
-		s.sendOrCancel(out, AskDelta{Kind: AskDeltaError, Value: "Sorry, no relevant information provided."}, ctx)
-		return
+	if result == nil {
+		result = &RetrievalTestResponse{}
 	}
 
 	chunks := NewSourcedChunks(result.Chunks)
 
 	// Phase 2: Build system prompt.
 	knowledge := KbPrompt(chunks, s.tokenBudget)
+	if len(chunks) == 0 {
+		knowledge = "(No content was retrieved for this question.)"
+	}
 	prompt, err := (prompts.EmbeddedPromptLoader{}).Load("ask_summary")
 	if err != nil {
 		common.Warn("AskService failed to load prompt", zap.Error(err))
