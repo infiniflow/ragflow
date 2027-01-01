@@ -17,6 +17,7 @@
 package dao
 
 import (
+	"strings"
 	"testing"
 
 	"ragflow/internal/entity"
@@ -154,5 +155,49 @@ func TestAggregateProgressByPipelineLogIDIgnoresMessagesAndOtherRuns(t *testing.
 	}
 	if progress.Done != 1 || progress.Running != 1 || progress.Failed != 0 || progress.Percent != 50 {
 		t.Fatalf("progress = %+v, want Done=1 Running=1 Failed=0 Percent=50", progress)
+	}
+}
+
+func TestAggregateProgressByPipelineLogIDUsesSingleDerivedJoin(t *testing.T) {
+	db, rec := openLookupIndexTestDB(t, &entity.IngestionTaskLog{})
+	for _, ev := range []struct {
+		component string
+		phase     int
+	}{
+		{"Parser", 0},
+		{"Parser", 1},
+		{"Chunker", 0},
+		{"Chunker", 2},
+		{"", 1},
+	} {
+		if err := db.Exec(`INSERT INTO ingestion_task_log
+			(task_id, pipeline_log_id, event_type, checkpoint, component, phase, message)
+			VALUES (?, ?, ?, '{}', ?, ?, '')`, "task-1", "run-1", EventTypeLifecycle, ev.component, ev.phase).Error; err != nil {
+			t.Fatalf("insert lifecycle event: %v", err)
+		}
+	}
+
+	rec.queries = nil
+	progress, err := NewIngestionTaskLogDAO().AggregateProgressByPipelineLogID(t.Context(), db, "run-1", 2)
+	if err != nil {
+		t.Fatalf("AggregateProgressByPipelineLogID: %v", err)
+	}
+	if progress.Done != 1 || progress.Failed != 1 || progress.Running != 0 || progress.Percent != 50 {
+		t.Fatalf("progress = %+v, want Done=1 Failed=1 Running=0 Percent=50", progress)
+	}
+	if len(rec.queries) != 1 {
+		t.Fatalf("expected 1 single-snapshot query, got %d: %v", len(rec.queries), rec.queries)
+	}
+	upper := strings.ToUpper(rec.queries[0])
+	if strings.Contains(upper, " IN (SELECT") {
+		t.Fatalf("query still uses IN (SELECT ...) subquery: %s", rec.queries[0])
+	}
+	if !strings.Contains(upper, "INNER JOIN (") || !strings.Contains(upper, "MAX(ID)") {
+		t.Fatalf("expected derived-table INNER JOIN with MAX(id), got: %s", rec.queries[0])
+	}
+
+	plan := explainQueryPlan(t, db, rec.queries[0])
+	if !strings.Contains(plan, "idx_ingestion_task_log_pipeline_id") {
+		t.Fatalf("expected query plan for %s to use idx_ingestion_task_log_pipeline_id, got: %s", rec.queries[0], plan)
 	}
 }
