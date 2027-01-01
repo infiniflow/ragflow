@@ -221,6 +221,8 @@ s3:
 - `addressing_style`: Must be `virtual`.
 - `bucket` / `prefix_path`: Optional. Enables single-bucket mode. Before changing the storage layout, create a recovery point by following [Backup and Restore (v1.x)](../upgrade_and_migration/backup_and_restore_v1.md).
 
+For other S3-compatible services, use the same `s3` settings with `endpoint_url` set to the service endpoint, `region_name` set to the region that matches that endpoint (requests are signed for it), and `addressing_style` set to `path` or `virtual`, whichever the service supports.
+
 `STORAGE_IMPL` must match `general.storage_engine`. Go refuses a mismatch because selecting another backend does not migrate existing object keys. For an existing deployment, copy and verify its stored objects in the target backend before changing `general.storage_engine`.
 
 When using an external storage backend, you can remove the `minio` service from `docker-compose-base.yml`.
