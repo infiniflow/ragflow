@@ -445,3 +445,22 @@ func BenchmarkLookupNotFound(b *testing.B) {
 		s.Lookup("nonexistent", 8)
 	}
 }
+
+// TestSynonymLookupReturnsCopy verifies that callers may modify a lookup result
+// without changing the dictionary, which every query shares.
+func TestSynonymLookupReturnsCopy(t *testing.T) {
+	want := []string{"a-1", "a-2", "a-3"}
+	s := NewSynonym(nil, t.TempDir(), "")
+	s.dictionary = map[string][]string{"a": {"a-1", "a-2", "a-3"}}
+
+	for _, topN := range []int{2, 8} {
+		res := s.Lookup("a", topN)
+		for i := range res {
+			res[i] = "changed"
+		}
+		_ = append(res, "appended")
+		if got := s.dictionary["a"]; !reflect.DeepEqual(got, want) {
+			t.Fatalf("topN=%d: dictionary = %q after modifying the result, want %q", topN, got, want)
+		}
+	}
+}

@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"ragflow/internal/common"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -149,7 +150,8 @@ var (
 	alphaOnlyRe  = regexp.MustCompile(`^[a-z]+$`)
 )
 
-// Lookup looks up synonyms for a given token.
+// Lookup looks up synonyms for a given token. The caller owns the returned
+// slice: the dictionary is shared by all queries, so its slices are copied.
 func (s *Synonym) Lookup(tk string, topN int) []string {
 	if tk == "" {
 		return []string{}
@@ -167,10 +169,7 @@ func (s *Synonym) Lookup(tk string, topN int) []string {
 	key = strings.ToLower(key)
 
 	if res, ok := s.dictionary[key]; ok {
-		if len(res) > topN {
-			return res[:topN]
-		}
-		return res
+		return slices.Clone(res[:min(len(res), topN)])
 	}
 
 	// 2) If not found and tk is purely alphabetical, fallback to WordNet
