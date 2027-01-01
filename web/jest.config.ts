@@ -1,5 +1,18 @@
 import type { Config } from 'jest';
 
+// The clipboard tests use the assistant's real Markdown parser. Transform
+// the ESM-only unified packages and their dependencies for Jest's CJS runtime.
+const MarkdownModules = [
+  'unified|remark|rehype|micromark|mdast|hast|unist|vfile',
+  'bail|devlop|escape-string-regexp|hastscript|is-plain-obj|trough|zwitch',
+  'ccount|character-entities|decode-named-character-reference|longest-streak',
+  'markdown-table|trim-lines|html-void-elements|property-information',
+  'comma-separated-tokens|space-separated-tokens|web-namespaces',
+].join('|');
+// The ontology layout and canvas editor also import ESM-only packages.
+const UiModules =
+  'd3-force|d3-dispatch|d3-quadtree|d3-timer|react-resizable-panels';
+
 const config: Config = {
   testEnvironment: 'jsdom',
   transform: {
@@ -24,13 +37,8 @@ const config: Config = {
     '^@/(.*)$': '<rootDir>/src/$1',
     '^human-id$': '<rootDir>/__mocks__/human-id.js',
   },
-  // d3-force and its d3-* dependencies ship as ESM only. The ontology layout
-  // imports them at module scope, so without this jest cannot even parse the
-  // module under test — the failure looks like a syntax error in the test file.
-  // react-resizable-panels ships ESM too, and the canvas editor uses the shared
-  // resizable primitives.
   transformIgnorePatterns: [
-    '/node_modules/(?!(d3-force|d3-dispatch|d3-quadtree|d3-timer|react-resizable-panels)/)',
+    `/node_modules/(?!(?:${MarkdownModules})(?:-|/)|(?:${UiModules})/)`,
   ],
   setupFilesAfterEnv: ['<rootDir>/jest-setup.ts'],
   collectCoverageFrom: [
