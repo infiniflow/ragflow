@@ -62,3 +62,12 @@ it('renders an empty TSV without a header row to measure', async () => {
   await waitFor(() => expect(container.querySelector('.table')).not.toBeNull());
   expect(container.querySelectorAll('.table-cell')).toHaveLength(0);
 });
+
+it('keeps the widest row in a large CSV even outside the visible window', async () => {
+  const csv = 'id,name\n' + '1,Ada\n'.repeat(150_000) + '2,Lin,extra';
+  mockRequest.mockResolvedValueOnce({ data: new Blob([csv]) });
+  const { container } = render(<CSVFileViewer url="/large.csv" />);
+  await waitFor(() => {
+    expect(container.querySelectorAll('.sticky .table-cell')).toHaveLength(3);
+  });
+});

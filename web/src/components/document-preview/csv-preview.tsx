@@ -103,7 +103,10 @@ const CSVFileViewer: React.FC<FileViewerProps> = ({
   const maxCols = useMemo(
     () =>
       data
-        ? Math.max(data.headers.length, ...data.rows.map((row) => row.length))
+        ? data.rows.reduce(
+            (width, row) => Math.max(width, row.length),
+            data.headers.length,
+          )
         : 0,
     [data],
   );
