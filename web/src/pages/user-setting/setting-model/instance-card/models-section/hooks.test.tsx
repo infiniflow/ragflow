@@ -21,8 +21,10 @@ import { useRef } from 'react';
 import { modelNameKey } from '@/utils/llm-util';
 import { SAVED_CREDENTIAL_MASK, useInstanceSaveState } from '../hooks';
 import {
+  applyDraftEdit,
   buildModelInfo,
   mergeDraftCatalog,
+  selectDraftModel,
   DRAFT_INSTANCE_SENTINEL,
   useModelMutations,
   useModelsCatalog,
@@ -173,6 +175,191 @@ describe('draft connection changes', () => {
       expect(await refresh()).toEqual([true, false]);
     },
   );
+});
+
+describe('FunASR draft discovery', () => {
+  type DraftModel = import('@/interfaces/request/llm').IProviderModelItem;
+  const model = (name: string): DraftModel => ({
+    name,
+    max_tokens: 0,
+    model_types: ['asr'],
+    features: null,
+  });
+  const bundled = [model('SenseVoiceSmall'), model('Fun-ASR-MLT-Nano')];
+  const fallback = bundled.map((m) => ({ ...m, catalog_fallback: true }));
+  const live = [model('sensevoice'), model('fun-asr-mlt-nano')];
+
+  it.each([
+    { url: 'http://wrong.test/v1', initial: fallback },
+    { url: 'http://server.test/v1', initial: fallback },
+    { url: '', initial: bundled },
+  ])(
+    'saves the exact server IDs after listing at "$url"',
+    async ({ url, initial }) => {
+      let baseUrl = url;
+      let draft: DraftModel[] = [];
+      const providerName = 'FunASR';
+      mockListProviderModels
+        .mockReset()
+        .mockResolvedValueOnce({ code: 0, data: initial })
+        .mockResolvedValueOnce({ code: 0, data: live });
+      const { result } = renderHook(() =>
+        useModelsCatalog({
+          providerName,
+          instanceName: DRAFT_INSTANCE_SENTINEL,
+          hideActions: true,
+          resolveCreds: () => ({ apiKey: '', baseUrl }),
+          instanceModels: undefined,
+          apiKeyValue: '',
+          baseUrlValue: baseUrl,
+          onCatalogFetched: (items, changed) => {
+            draft = mergeDraftCatalog(
+              draft,
+              items,
+              new Set(),
+              changed,
+              providerName,
+            );
+          },
+        }),
+      );
+      const refresh = async () => {
+        await act(async () => result.current.handleListModels());
+        return buildModelInfo(draft, true).map((m) => m.model_name);
+      };
+      expect(await refresh()).toEqual(['SenseVoiceSmall', 'Fun-ASR-MLT-Nano']);
+      baseUrl = 'http://server.test/v1';
+      expect(await refresh()).toEqual(['sensevoice', 'fun-asr-mlt-nano']);
+    },
+  );
+
+  it.each([true, false])(
+    'preserves draft membership when discovery finishes during editing (added=%s)',
+    async (added) => {
+      const client = new QueryClient();
+      const wrapper = ({ children }: { children: React.ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      );
+      const updateCatalogModel = jest.fn();
+      let draft: DraftModel[] = added ? [...fallback] : [];
+      const { result, rerender } = renderHook(
+        () => {
+          const { isModelAdded } = useModelsDerived({
+            catalog: [],
+            instanceModels: undefined,
+            instanceModelsLoading: false,
+            instanceModelsSucceeded: false,
+            onInstanceModelsChange: jest.fn(),
+            draftModels: draft,
+            isDraftInstance: true,
+          });
+          return useModelEdit({
+            providerName: 'FunASR',
+            instanceName: DRAFT_INSTANCE_SENTINEL,
+            isDraftInstance: true,
+            isModelAdded,
+            updateCatalogModel,
+            clearCatalogOverride: jest.fn(),
+            updateDraftModel: (item) => {
+              draft = applyDraftEdit('FunASR', draft, item);
+            },
+          });
+        },
+        { wrapper },
+      );
+      act(() => result.current.setEditingModel(bundled[0]));
+      draft = mergeDraftCatalog(draft, live, new Set(), true, 'FunASR');
+      rerender();
+      const edit = { ...bundled[0], max_tokens: 1024 };
+      await act(async () => result.current.handleEditSubmit(edit));
+      const refreshed = mergeDraftCatalog(
+        draft,
+        live,
+        new Set(),
+        false,
+        'FunASR',
+      );
+      const saved = buildModelInfo(refreshed, true).filter(
+        (m) => m.model_name === edit.name,
+      );
+      expect(updateCatalogModel).toHaveBeenCalledTimes(added ? 0 : 1);
+      expect(saved).toEqual(
+        added ? [expect.objectContaining({ max_tokens: 1024 })] : [],
+      );
+    },
+  );
+
+  it.each([true, false])(
+    'keeps the exact FunASR server ID when editing a fallback (list first=%s)',
+    (listFirst) => {
+      const refresh = (draft: DraftModel[]) =>
+        mergeDraftCatalog(draft, live, new Set(), false, 'FunASR');
+      const edited = applyDraftEdit(
+        'FunASR',
+        listFirst ? refresh(fallback) : fallback,
+        {
+          ...bundled[1],
+          max_tokens: 1024,
+        },
+      );
+      const saved = listFirst ? edited : refresh(edited);
+      for (const rows of [saved, refresh(saved)]) {
+        expect(buildModelInfo(rows, true)).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              model_name: 'fun-asr-mlt-nano',
+              max_tokens: 1024,
+            }),
+          ]),
+        );
+        expect(rows).toHaveLength(live.length);
+      }
+    },
+  );
+
+  it('does not rename manual models or guess between distinct server IDs', () => {
+    const manual = bundled[1];
+    const selected = selectDraftModel('FunASR', fallback[1]);
+    const variants = [manual, live[1]];
+    const refresh = (
+      item: DraftModel,
+      items: DraftModel[],
+      provider = 'FunASR',
+    ) => mergeDraftCatalog([item], items, new Set(), false, provider)[0];
+    expect(refresh(manual, live)).toEqual(manual);
+    expect(refresh(selected, variants)).toEqual(selected);
+    expect(refresh(selected, live, 'OpenAI')).toEqual(selected);
+    const edit = { ...live[1], max_tokens: 512 };
+    expect(applyDraftEdit('FunASR', variants, edit)).toEqual([manual, edit]);
+  });
+
+  it('keeps explicit choices and skips removed models', () => {
+    const edited = selectDraftModel('FunASR', {
+      ...fallback[0],
+      max_tokens: 1024,
+    });
+    const picked = selectDraftModel('FunASR', {
+      ...model('manual'),
+      catalog_fallback: true,
+    });
+    const draft = [edited, picked, model('custom'), fallback[1]];
+    const next = mergeDraftCatalog(
+      draft,
+      live,
+      new Set(['sensevoice']),
+      true,
+      'FunASR',
+    );
+    expect(next).toEqual([edited, picked, model('custom'), live[1]]);
+  });
+
+  it('keeps fallback rows on empty or failed listings and for other providers', () => {
+    const refresh = (items: DraftModel[], provider = 'FunASR') =>
+      mergeDraftCatalog(fallback, items, new Set(), false, provider);
+    expect(refresh([])).toEqual(fallback);
+    expect(refresh([fallback[0]])).toEqual(fallback);
+    expect(refresh(live, 'OpenAI')).toEqual([...fallback, live[0]]);
+  });
 });
 
 describe('BeatAPI draft refresh', () => {

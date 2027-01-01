@@ -303,6 +303,12 @@ func FetchProviderModels(ctx context.Context, providerName, apiKey, baseURL, reg
 		}
 		staticModels = filterDiscoveredModels(staticModels, remoteModels)
 	}
+	// FunASR advertises the transcription IDs accepted by this server.
+	// Merging in the bundled fallback would offer unsupported models and
+	// replace case-sensitive IDs such as fun-asr-mlt-nano with catalog names.
+	if strings.EqualFold(providerName, "FunASR") && len(remoteModels) > 0 {
+		staticModels = nil
+	}
 	result := mergeProviderModels(staticModels, remoteModels)
 	fillProviderModelMapTypes(result)
 	return result, nil

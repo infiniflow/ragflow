@@ -365,14 +365,62 @@ function useDraftListing(providerName: string, instanceName: string) {
   };
 }
 
+// An explicit choice must survive rediscovery, even if it came from a fallback.
+export function selectDraftModel(
+  providerName: string,
+  model: IProviderModelItem,
+) {
+  return providerName === LLMFactory.FunASR && model.catalog_fallback
+    ? { ...model, catalog_fallback: false }
+    : model;
+}
+
+export function applyDraftEdit(
+  providerName: string,
+  previous: IProviderModelItem[],
+  item: IProviderModelItem,
+) {
+  const key = modelNameKey(item.name);
+  const funASR = providerName === LLMFactory.FunASR;
+  const exact = funASR ? previous.findIndex((m) => m.name === item.name) : -1;
+  const index =
+    exact >= 0
+      ? exact
+      : previous.findIndex((m) => modelNameKey(m.name) === key);
+  if (index === -1) {
+    // Discovery may have pruned the selected fallback while its editor was open.
+    return providerName === LLMFactory.FunASR
+      ? [...previous, selectDraftModel(providerName, item)]
+      : previous;
+  }
+  const next = [...previous];
+  // The locked name in the dialog can predate a live FunASR listing.
+  const current = previous[index];
+  next[index] = selectDraftModel(providerName, {
+    ...current,
+    ...item,
+    name: funASR ? current.name : item.name,
+  });
+  return next;
+}
+
 export function mergeDraftCatalog(
   previous: IProviderModelItem[],
   items: IProviderModelItem[],
   removed: Set<string>,
   connectionChanged: boolean,
+  providerName?: string,
 ) {
+  // A live FunASR listing supersedes automatic fallback rows, even when
+  // only the spelling differs. Use the exact ID accepted by the server.
+  const retained =
+    providerName === LLMFactory.FunASR &&
+    items.length > 0 &&
+    !items[0].catalog_fallback
+      ? previous.filter((model) => !model.catalog_fallback)
+      : previous;
   const listed = new Map(items.map((item) => [modelNameKey(item.name), item]));
-  const next = previous.map((model) => {
+  const next = retained.map((model) => {
     const key = modelNameKey(model.name);
     const incoming = listed.get(key);
     listed.delete(key);
@@ -380,6 +428,18 @@ export function mergeDraftCatalog(
     // connection change, including declarations for now-unlisted models.
     const features =
       incoming?.features ?? (connectionChanged ? null : model.features);
+    // If the fallback was edited first, keep its settings but use the
+    // server's case-sensitive ID. Never guess between two advertised IDs.
+    if (
+      providerName === LLMFactory.FunASR &&
+      model.catalog_fallback === false &&
+      incoming &&
+      !incoming.catalog_fallback &&
+      incoming.name !== model.name &&
+      items.filter((m) => modelNameKey(m.name) === key).length === 1
+    ) {
+      return { ...model, name: incoming.name, features };
+    }
     return features === model.features ? model : { ...model, features };
   });
   for (const [key, item] of listed) {
@@ -527,7 +587,17 @@ export function useModelsCatalog({
         catalogRequest(providerName, instanceName, instance, creds),
       );
       if (ret?.code === 0) {
-        const items = (ret.data as IProviderModelItem[]) ?? [];
+        let items = (ret.data as IProviderModelItem[]) ?? [];
+        // Without an endpoint or key the server skips discovery and returns
+        // the bundled catalog without the failed-request flag.
+        if (
+          providerName === LLMFactory.FunASR &&
+          (!instanceName || instanceName === DRAFT_INSTANCE_SENTINEL) &&
+          !creds.baseUrl?.trim() &&
+          !hasProviderCredentialInput(apiKey)
+        ) {
+          items = items.map((item) => ({ ...item, catalog_fallback: true }));
+        }
         const action = acceptListing(creds, items);
         if (action === 'retain') return;
         const merged = applyCatalogOverrides(items);
@@ -1304,9 +1374,13 @@ export function useModelEdit({
   // Model currently being edited via AddCustomModelDialog (with `name`
   // pinned/disabled and the dialog initial values pre-populated from the
   // model's current config). `null` when the edit dialog is closed.
-  const [editingModel, setEditingModel] = useState<IProviderModelItem | null>(
-    null,
-  );
+  const [editing, setEditing] = useState<{
+    model: IProviderModelItem;
+    wasAdded: boolean;
+  } | null>(null);
+  const editingModel = editing?.model ?? null;
+  const setEditingModel = (model: IProviderModelItem | null) =>
+    setEditing(model ? { model, wasAdded: isModelAdded(model.name) } : null);
 
   // Field schema for the edit dialog — identical to the add schema
   // except the `name` field is locked (model name is the row's primary
@@ -1358,7 +1432,13 @@ export function useModelEdit({
     if (!editingModel) return;
     const targetName = editingModel.name;
 
-    if (isDraftInstance && updateDraftModel && isModelAdded(targetName)) {
+    const restoreDraft =
+      providerName === LLMFactory.FunASR && editing?.wasAdded;
+    if (
+      isDraftInstance &&
+      updateDraftModel &&
+      (isModelAdded(targetName) || restoreDraft)
+    ) {
       updateDraftModel(item);
       setEditingModel(null);
       return;
