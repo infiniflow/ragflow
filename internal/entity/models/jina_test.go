@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func newJinaServer(t *testing.T, expectedPath string, handler func(t *testing.T, body map[string]interface{}, w http.ResponseWriter)) *httptest.Server {
@@ -200,6 +201,115 @@ func TestJinaChatStreamSeparatesThinkingContent(t *testing.T) {
 	}
 	if got := content.String(); got != "answer" {
 		t.Errorf("content=%q, want %q", got, "answer")
+	}
+}
+
+func TestJinaChatStreamPreservesHoldbackAcrossShortAndEmptyChunks(t *testing.T) {
+	withSSRFBypass(t)
+	cases := []struct {
+		name          string
+		frames        []string
+		wantReasoning string
+		wantContent   string
+	}{
+		{
+			name: "short chunks <= 7 bytes with split closing tag",
+			frames: []string{
+				`data: {"model":"jina-vlm","choices":[{"delta":{"content":"plan","type":"think"}}]}`,
+				`data: {"choices":[{"delta":{"content":"</thi"}}]}`,
+				`data: {"choices":[{"delta":{"content":"nk>"}}]}`,
+				`data: {"choices":[{"delta":{"content":"answer"}}]}`,
+				`data: [DONE]`,
+			},
+			wantReasoning: "plan",
+			wantContent:   "answer",
+		},
+		{
+			name: "empty delta between split closing tag chunks",
+			frames: []string{
+				`data: {"model":"jina-vlm","choices":[{"delta":{"content":"reasoning","type":"think"}}]}`,
+				`data: {"choices":[{"delta":{"content":"</thi"}}]}`,
+				`data: {"choices":[{"delta":{}}]}`,
+				`data: {"choices":[{"delta":{"content":"nk>"}}]}`,
+				`data: {"choices":[{"delta":{"content":"done"}}]}`,
+				`data: [DONE]`,
+			},
+			wantReasoning: "reasoning",
+			wantContent:   "done",
+		},
+		{
+			name: "multibyte UTF-8 across holdback boundary",
+			frames: []string{
+				`data: {"model":"jina-vlm","choices":[{"delta":{"content":"思考","type":"think"}}]}`,
+				`data: {"choices":[{"delta":{"content":"</thi"}}]}`,
+				`data: {"choices":[{"delta":{"content":"nk>答案"}}]}`,
+				`data: [DONE]`,
+			},
+			wantReasoning: "思考",
+			wantContent:   "答案",
+		},
+		{
+			name: "single multibyte rune backed off to safeEnd zero",
+			frames: []string{
+				`data: {"model":"jina-vlm","choices":[{"delta":{"content":"思","type":"think"}}]}`,
+				`data: {"choices":[{"delta":{"content":"</thi"}}]}`,
+				`data: {"choices":[{"delta":{"content":"nk>答案"}}]}`,
+				`data: [DONE]`,
+			},
+			wantReasoning: "思",
+			wantContent:   "答案",
+		},
+		{
+			name: "short unclosed thinking flushes at EOF",
+			frames: []string{
+				`data: {"model":"jina-vlm","choices":[{"delta":{"content":"plan","type":"think"}}]}`,
+				`data: [DONE]`,
+			},
+			wantReasoning: "plan",
+			wantContent:   "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newJinaServer(t, "/chat/completions", func(t *testing.T, _ map[string]interface{}, w http.ResponseWriter) {
+				for _, frame := range tc.frames {
+					_, _ = io.WriteString(w, frame+"\n\n")
+				}
+			})
+			defer srv.Close()
+
+			var content, reasoning strings.Builder
+			apiKey := "test-key"
+			err := newJinaForTest(srv.URL).ChatStreamlyWithSender(
+				t.Context(), "jina-vlm", []Message{{Role: "user", Content: "ping"}},
+				&APIConfig{ApiKey: &apiKey}, nil, nil,
+				func(delta, reason *string) error {
+					if delta != nil && *delta != "[DONE]" {
+						if !utf8.ValidString(*delta) {
+							t.Errorf("emitted invalid UTF-8 content chunk: %q", *delta)
+						}
+						content.WriteString(*delta)
+					}
+					if reason != nil {
+						if !utf8.ValidString(*reason) {
+							t.Errorf("emitted invalid UTF-8 reasoning chunk: %q", *reason)
+						}
+						reasoning.WriteString(*reason)
+					}
+					return nil
+				},
+			)
+			if err != nil {
+				t.Fatalf("ChatStreamlyWithSender: %v", err)
+			}
+			if got := reasoning.String(); got != tc.wantReasoning {
+				t.Errorf("reasoning=%q, want %q", got, tc.wantReasoning)
+			}
+			if got := content.String(); got != tc.wantContent {
+				t.Errorf("content=%q, want %q", got, tc.wantContent)
+			}
+		})
 	}
 }
 

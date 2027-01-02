@@ -261,7 +261,10 @@ func handleJinaStreamingResponse(body io.Reader, modelUsage *common.ModelUsage, 
 
 	flushThinking := func(final bool) error {
 		value := pending.String()
-		if !final && len(value) > len("</think>")-1 {
+		if !final {
+			if len(value) <= len("</think>")-1 {
+				return nil
+			}
 			safeEnd := len(value) - (len("</think>") - 1)
 			for safeEnd > 0 && !utf8.RuneStart(value[safeEnd]) {
 				safeEnd--
