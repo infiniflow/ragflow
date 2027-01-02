@@ -2207,7 +2207,10 @@ RAGFlow.create_memory(
     name: str,
     memory_type: list[str],
     embd_id: str,
-    llm_id: str
+    llm_id: str,
+    *,
+    decision_id: str | None = None,
+    rerank_id: str | None = None,
 ) -> Memory
 ```
 
@@ -2242,6 +2245,16 @@ The name of the chat model to use. For example: `"glm-4-flash@ZHIPU-AI"`
 
 - Maximum 255 characters
 - Must follow `model_name@model_factory` format
+
+##### decision_id: `string`, *Optional*
+
+The decision model screens rows during consolidation. When a single-memory query uses reranking, the decision model reranks results if no rerank model is configured or if that model fails.
+
+##### rerank_id: `string`, *Optional*
+
+On retrieval paths that use reranking, single-memory queries try this model first, even when `decision_id` is set. For multi-memory queries, `search_message` can use a shared reranker only if all selected memories specify the same nonempty `rerank_id` and it resolves for each of them. Multi-memory queries never fall back to the decision model for reranking.
+
+Pass these options by keyword. The SDK omits each option set to `None`.
 
 #### Returns
 
