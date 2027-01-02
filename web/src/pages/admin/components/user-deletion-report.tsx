@@ -16,6 +16,13 @@
 
 import { Button } from '@/components/ui/button';
 import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from '@/components/ui/accordion';
+import { Table, TableBody, TableCell, TableRow } from '@/components/ui/table';
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -50,31 +57,37 @@ export function UserDeletionReport({ report }: { report: UserDeletionScan }) {
   ];
   return (
     <div className="space-y-3">
-      {groups.map(({ label, countLabel, usage }) => (
-        <details
-          key={label}
-          className="rounded-xl border border-border-default p-3"
-        >
-          <summary className="cursor-pointer font-medium">
-            {usage.resource_count} {label} · {usage.count.toLocaleString()}{' '}
-            {countLabel} · {formatFileSize(usage.bytes)}
-          </summary>
-          <div className="mt-2 max-h-48 overflow-auto text-sm">
-            {usage.resources?.map((resource) => (
-              <div
-                key={resource.name}
-                className="grid grid-cols-[minmax(0,1fr)_auto_auto] gap-3 border-t border-border-default py-2"
-              >
-                <span title={resource.name} className="break-all">
-                  {resource.name}
-                </span>
-                <span>{resource.count.toLocaleString()}</span>
-                <span>{formatFileSize(resource.bytes)}</span>
-              </div>
-            ))}
-          </div>
-        </details>
-      ))}
+      <Accordion type="multiple">
+        {groups.map(({ label, countLabel, usage }) => (
+          <AccordionItem key={label} value={label}>
+            <AccordionTrigger>
+              <span>
+                {usage.resource_count} {label} · {usage.count.toLocaleString()}{' '}
+                {countLabel} · {formatFileSize(usage.bytes)}
+              </span>
+            </AccordionTrigger>
+            <AccordionContent>
+              <Table rootClassName="max-h-48">
+                <TableBody>
+                  {usage.resources?.map((resource) => (
+                    <TableRow key={resource.name}>
+                      <TableCell title={resource.name} className="break-all">
+                        {resource.name}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap text-right">
+                        {resource.count.toLocaleString()}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap text-right">
+                        {formatFileSize(resource.bytes)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </AccordionContent>
+          </AccordionItem>
+        ))}
+      </Accordion>
       <p className="text-xs text-text-secondary">
         {t('admin.deletionScan.sizeEstimate')}
       </p>
@@ -144,7 +157,7 @@ export function UserDeletionDialog({
           )}
           {scan.isError && (
             <div className="space-y-2">
-              <p className="break-words" role="alert">
+              <p className="break-words text-state-error" role="alert">
                 {scan.error.message}
               </p>
               <Button variant="outline" onClick={() => scan.refetch()}>
@@ -154,7 +167,7 @@ export function UserDeletionDialog({
           )}
           {children}
           {error && (
-            <p role="alert" className="mt-3 break-words">
+            <p role="alert" className="mt-3 break-words text-state-error">
               {error.message}
             </p>
           )}

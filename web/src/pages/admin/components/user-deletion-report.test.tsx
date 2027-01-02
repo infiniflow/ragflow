@@ -74,6 +74,9 @@ it('waits for resource scanning before enabling deletion', async () => {
   expect(scanUser).toHaveBeenCalledWith(user.id);
   await act(async () => resolveScan(report));
   await waitFor(() => expect(deleteButton).toBeEnabled());
+  fireEvent.click(
+    screen.getByRole('button', { name: /admin.deletionScan.sql/ }),
+  );
   expect(screen.getByText('document')).toBeInTheDocument();
   fireEvent.click(deleteButton);
   expect(onConfirm).toHaveBeenCalledWith(user.id);
