@@ -44,6 +44,7 @@ export default {
       descriptionPlaceholder: '설명을 입력하세요',
       descriptionMaxLength: '설명은 최대 {{max}}자까지 입력할 수 있습니다.',
       next: '다음',
+      prev: '이전',
       create: '만들기',
       createdAt: '생성 시각',
       edit: '편집',
@@ -174,6 +175,7 @@ export default {
       discord: 'Discord',
       github: 'GitHub',
       help: '도움말',
+      teamInvitation: '팀 초대',
     },
     home: {
       banner: '주요 업데이트',
@@ -395,6 +397,10 @@ export default {
       embeddingModelError: '메모리 유형은 필수이며 "raw"는 삭제할 수 없습니다.',
       memoryTypeTooltip: `Raw: 사용자와 에이전트 간의 원본 대화 내용 (기본 필수)\nSemantic: 사용자와 세계에 대한 일반 지식 및 사실\nEpisodic: 특정 이벤트와 경험의 타임스탬프 기록\nProcedural: 학습된 스킬, 습관 및 자동화된 절차`,
       raw: 'raw',
+      memoryFacts: '메모리 사실',
+      memoryPipeline: '컴파일 파이프라인',
+      memoryPipelineTip:
+        '이 메모리를 추출하는 기본 제공 파이프라인입니다. 메모리 사실이 기본값이며, 대화에서 사실을 추출해 사실 그래프를 구성합니다.',
       semantic: 'semantic',
       episodic: 'episodic',
       procedural: 'procedural',
@@ -437,6 +443,27 @@ export default {
         source: '소스',
         enable: '활성화',
         action: '작업',
+        observations: '관찰',
+        observationsDescription:
+          '사실과 메모는 관찰로 통합됩니다. 다시 진술된 사실은 근거를 보강하고, 바뀐 값은 문장을 업데이트합니다.',
+        noObservations: '아직 관찰이 없습니다.',
+        observationSources: '소스 {{count}}개',
+        consolidateNow: '지금 통합',
+        consolidationQueued: '통합을 대기열에 추가했습니다.',
+        retryFailedRows: '실패한 행 다시 시도',
+        consolidationResetQueued:
+          '실패한 행을 초기화하고 통합을 대기열에 추가했습니다.',
+        consolidationQueueFailed: '통합을 대기열에 추가하지 못했습니다.',
+        consolidationIdle: '최신 상태',
+        consolidationPending: '대기 중',
+        consolidationWaiting: '추출 대기 중',
+        consolidationExhausted: '반복 실패 후 중단됨',
+        consolidationRunning: '실행 중',
+        consolidationFailed: '실패',
+        consolidatedAt: '통합 시각',
+        neverConsolidated: '아직 통합되지 않음',
+        consolidationAttempts: '시도 횟수',
+        consolidationError: '마지막 오류',
       },
       config: {
         titleDescription:
@@ -476,6 +503,92 @@ export default {
       noMoreData: `전부입니다. 더 이상 없습니다.`,
       parserRequired: 'Chunk 방법을 선택해 주세요',
       dataFlowRequired: '데이터 흐름을 선택해 주세요',
+      dataSource: '데이터 소스',
+      dataSourceStandard: '표준',
+      dataSourceStandardHint: '생성 후 파일을 업로드하세요',
+      dataSourceFolder: '로컬 폴더',
+      dataSourceFolderHint: '복사하지 않고 원래 위치에서 인덱싱 (데스크톱)',
+      folderPath: '폴더',
+      folderPathPlaceholder: '폴더 선택',
+      pickFolder: '선택…',
+      pickFolderUnavailable:
+        '여기에서는 폴더 선택 대화상자를 사용할 수 없습니다. 절대 경로를 직접 입력하세요.',
+      folderBrowserTitle: '폴더 선택',
+      folderBrowserHint:
+        '데스크톱 백엔드가 실행되는 컴퓨터를 탐색하고, 원래 위치에서 인덱싱할 폴더를 선택하세요.',
+      folderBrowserRoots: '볼륨',
+      folderBrowserUp: '상위',
+      folderBrowserSelect: '이 폴더 선택',
+      folderBrowserEmpty: '하위 폴더 없음',
+      folderBrowserLoading: '폴더를 읽는 중…',
+      folderBrowserFailed: '이 폴더를 읽지 못했습니다.',
+      attachFolderFailed:
+        '데이터셋은 생성되었지만 폴더를 연결하지 못했습니다. 데이터셋을 열고 소스를 다시 추가하세요.',
+      folderPathRequired: '먼저 로컬 폴더를 선택하세요',
+      localSource: {
+        recursive: '하위 폴더 포함',
+        importMode: '가져오기 방식',
+        importReference: '원래 위치에서 인덱싱',
+        importCopy: '데이터셋에 복사',
+        ignorePatterns: '무시 패턴',
+        ignorePlaceholder: '쉼표로 구분 (예: node_modules, *.tmp)',
+        previewTitle: '폴더 미리보기',
+        previewLoading: '폴더 미리보기 스캔 중…',
+        previewSummary: '인덱싱할 파일 {{count}}개, 총 {{size}}',
+        previewSkipped:
+          '건너뜀 {{count}}개 (바이너리 {{binary}}, 동영상 {{video}}, 크기 초과 {{oversized}}, 클라우드 {{cloud}})',
+        previewTopDirs: '용량이 큰 디렉터리',
+        previewUnavailable: '이 폴더를 미리 볼 수 없습니다',
+        panelTitle: '로컬 폴더 소스',
+        scanNow: '지금 스캔',
+        editSettings: '규칙 편집',
+        saveSettings: '규칙 저장',
+        intervalLabel: '대체 스캔 간격 (분)',
+        unbind: '폴더 소스 제거',
+        unbindConfirmTitle: '로컬 폴더 소스를 제거하시겠습니까?',
+        unbindConfirmBody:
+          '이 데이터셋에서 인덱싱된 문서를 제거하고 폴더 연결을 해제합니다. 디스크의 파일은 삭제되지 않습니다.',
+        unreachableTitle: '현재 폴더에 접근할 수 없습니다',
+        unreachableBody:
+          '드라이브가 마운트 해제되었거나 경로가 이동했을 수 있습니다. 인덱싱된 데이터와 원본 파일은 그대로 유지되며, 다시 마운트되면 동기화가 재개됩니다.',
+        replacedTitle: '저장 볼륨이 변경되었습니다',
+        replacedBody:
+          '이 경로의 볼륨이 소스를 만들 때와 다릅니다. 재빌드하기 전에 올바른 폴더인지 확인하거나 새 경로를 선택하세요.',
+        rebuildConfirm: '확인 후 재빌드',
+        volumePathLabel: '소스 폴더 경로',
+        progressAdded: '추가 {{count}}개',
+        progressUpdated: '업데이트 {{count}}개',
+        progressSkipped: '건너뜀 {{count}}개',
+        progressFailed: '실패 {{count}}개',
+        etaEstimating: '예상 시간 계산 중…',
+        etaStalled: '한동안 진행이 없어 느린 파일을 기다리는 중입니다.',
+        etaDone: '완료',
+        etaRough: '약 {{time}} (대략적인 예상)',
+        etaGood: '약 {{time}}',
+        waitingOn: '처리 중',
+        progressError: '마지막 동기화 실패',
+        skipLedgerTitle: '건너뛰기 내역 ({{count}})',
+        skipReason_binary: '바이너리',
+        skipReason_video: '동영상',
+        skipReason_oversized: '크기 제한 초과',
+        skipReason_unsupported: '지원하지 않는 유형',
+        skipReason_cloud_placeholder: 'iCloud 플레이스홀더',
+        attachRolledBack:
+          '폴더를 연결하지 못해 새로 만든 데이터셋을 삭제했습니다: {{reason}}',
+        rebuildTriggered: '재빌드 스캔이 시작되었습니다',
+        scanTriggered: '스캔이 시작되었습니다',
+        shrinkPreviewHint:
+          '새 규칙으로 인덱싱된 문서 {{count}}개가 제거됩니다 (디스크 파일은 그대로).',
+        removalEstimateUnavailable:
+          '지금은 제거 예상치를 계산할 수 없어 규칙을 저장하지 않았습니다.',
+        shrinkConfirmBody:
+          '이 변경으로 데이터셋에서 인덱싱된 문서 {{total}}개 중 {{removed}}개가 제거됩니다. 디스크의 파일은 삭제되지 않습니다. 계속하시겠습니까?',
+        shrinkConfirmOk: '제거 후 저장',
+        shrinkCancel: '취소',
+        watcherDegradedTitle: '실시간 파일 감시가 일부 제한됨',
+        watcherDegradedBody:
+          '일부 디렉터리를 감시하지 못했습니다. 주기적인 대체 스캔으로 데이터 동기화는 계속 진행됩니다.',
+      },
     },
     knowledgeDetails: {
       infoFields: {
@@ -485,6 +598,8 @@ export default {
         create_time: '생성 시각',
         update_time: '업데이트 시각',
       },
+      sourceRoot: '모든 파일',
+      sourceDirectory: '폴더',
       continueUpload: '계속 업로드',
       uploadPipelineDeletedTitle: '파싱 파이프라인을 사용할 수 없음',
       uploadPipelineDeletedContent:
@@ -809,9 +924,17 @@ export default {
       reRankModelWaring: 'Re-rank 모델은 처리 시간이 매우 오래 걸립니다.',
     },
     knowledgeConfiguration: {
+      imageStrategy: '이미지 처리 방식',
+      imageStandard: '표준',
+      imageStandardDescription:
+        '이 Chunker의 기본 이미지 처리를 사용합니다. 변경 사항을 적용하려면 기존 문서를 다시 파싱하세요.',
+      imageReferences: '이미지 참조',
+      imageReferencesDescription:
+        '검색 결과와 채팅 인용에 이미지를 주변 텍스트와 함께 표시합니다. 비전 모델 설명은 별도의 하위 청크로 검색할 수 있습니다. 변경 사항을 적용하려면 기존 문서를 다시 파싱하세요.',
       builtInSuffix: ' (built in)',
       builtInBadge: '기본 제공',
       builtInPipelines: '기본 제공 파이프라인',
+      builtin: '기본 제공',
       parserSelectPlaceholder: '파서 선택',
       parserOptionUnavailable: '사용 불가',
       parserOptionUnavailableMessage:
@@ -1090,6 +1213,8 @@ export default {
       randomSeedMessage: '랜덤 시드는 필수입니다',
       entityTypes: '엔티티 유형',
       compilationTemplate: '연산자',
+      templateGroups: '템플릿 그룹',
+      builtinCompilers: '기본 제공 컴파일러',
       compilationTemplateRequired: '연산자를 선택해 주세요',
       compilationTemplateUnavailable:
         '선택한 연산자를 사용할 수 없습니다(삭제되었거나 권한 없음). 다른 연산자를 선택해 주세요',
@@ -1101,6 +1226,7 @@ export default {
       tagName: '태그',
       tagMessage: '태그를 선택해 주세요',
       frequency: '빈도',
+      frequencyPositiveMessage: '빈도는 0보다 커야 합니다',
       frequencyMinMessage: '빈도는 {{min}} 이상이어야 합니다',
       frequencyMaxMessage: '빈도는 {{max}} 이하여야 합니다',
       searchTags: '태그 검색',
@@ -1143,6 +1269,10 @@ export default {
       top: '상위',
     },
     chunk: {
+      imageDescription: '이미지 설명',
+      documentFigure: '문서 이미지',
+      figureUnavailable: '이미지를 표시할 수 없음',
+      fullFigureContent: '전체 청크 보기',
       noChange: '변경된 내용이 없어 제출하지 않았습니다.',
       processingTip: '제출되었습니다. 청크를 백그라운드에서 처리하고 있습니다.',
       type: '유형',
@@ -1195,6 +1325,8 @@ export default {
       chatSupport: '채팅 지원',
       replyInstantly: '보통 즉시 답변합니다',
       typeYourMessage: '메시지를 입력하세요...',
+      acceptPrediction:
+        '제안된 초안 사용 (Tab 또는 →). 닫으려면 Esc를 누르세요. {{suggestion}}',
       messagePlaceholder: '여기에 메시지를 입력하세요...',
       addPhotosAndFiles: '사진 및 파일 추가',
       exit: '나가기',
@@ -1234,6 +1366,79 @@ export default {
         '선택한 데이터셋을 사용할 수 없습니다(삭제되었거나 chunk가 없음). 다시 선택해 주세요',
       knowledgeBasesTip:
         '이 채팅 어시스턴트에 연결할 데이터셋을 선택하세요. 비어 있는 데이터셋은 드롭다운 목록에 표시되지 않습니다.',
+      knowledgeLayer: '지식 레이어',
+      knowledgeLayerTip:
+        '지식 데이터셋에 컴파일된 주장(엔티티와 관계)을 원문 그대로의 인용과 함께 읽습니다. 위의 데이터셋은 "문서에서 어떻게 표현되었는가"에 답하고, 이 레이어는 "모델이 무엇을 선언했는가"에 답합니다. 둘 다 동시에 적용할 수 있습니다.',
+      knowledgeLayerMode: '적용 방식',
+      knowledgeLayerModeInherit: '템플릿 따르기',
+      knowledgeLayerModeOn: '사용',
+      knowledgeLayerModeOff: '사용 안 함',
+      knowledgeLayerModeHint:
+        '템플릿 따르기: Agentic 템플릿에 선언된 기본값을 따릅니다. 사용: 이 어시스턴트가 기본값을 덮어씁니다. 사용 안 함: 템플릿이 선언하더라도 적용하지 않습니다.',
+      knowledgeLayerAgenticHint:
+        '지식 레이어가 켜져 있으면 이 턴은 에이전트 모드로 실행됩니다. Naive 추론 수준이어도 에이전트가 이 턴을 실행하고, 도구를 호출하며 지식 레이어 사용 내역을 첨부합니다.',
+      knowledgeLayerActiveHint:
+        '지식 레이어 사용 중 · 이 턴은 에이전트 모드로 실행됩니다',
+      knowledgeLayerModel: '온톨로지 모델',
+      knowledgeLayerModelPlaceholder: '모델 선택',
+      knowledgeLayerModelEmpty:
+        '아직 온톨로지 모델이 없습니다. 먼저 컴파일 템플릿에서 모델을 만들고 게시하세요.',
+      knowledgeLayerModelPublishedVersion: '게시된 버전 v{{version}}',
+      knowledgeLayerModelNeverPublished:
+        '게시된 적 없음: 읽을 수 있는 선언 스냅샷 없음',
+      knowledgeLayerVersion: '모델 버전',
+      knowledgeLayerVersionTip:
+        '게시된 버전을 고정하면 이후 게시로 이 어시스턴트가 바뀌지 않습니다. 게시된 버전을 따르면 항상 현재 버전을 사용합니다.',
+      knowledgeLayerVersionFollowPublished: '게시된 버전 따르기',
+      knowledgeLayerVersionCurrent: 'v{{version}} (현재)',
+      knowledgeLayerKnowledgeScope: '지식 데이터셋',
+      knowledgeLayerKnowledgeScopeTip:
+        '컴파일된 행을 보관하는 데이터셋입니다. 보통 위의 대화 데이터셋과 다릅니다. 행은 여기에 기록되고 여기에서만 읽습니다.',
+      knowledgeLayerHypergraph: '하이퍼그래프 검색',
+      knowledgeLayerHypergraphTip:
+        '컴파일된 사실 블록(하이퍼엣지 / 하이퍼노드 행)도 각 조회에 함께 구성합니다. 멀티홉 질문에 한곳에서 나온 사실 블록을 제공하지만 검색 비용이 추가로 듭니다. 하이퍼그래프 레이어가 생긴 후에 컴파일된 문서가 필요합니다.',
+      ontologyModelRequired:
+        '온톨로지 모델을 선택하세요. 모델이 없으면 이 레이어가 적용되지 않습니다.',
+      ontologyKnowledgeScopeRequired:
+        '지식 데이터셋을 하나 이상 선택하세요. 데이터셋이 없으면 이 레이어가 적용되지 않습니다.',
+      knowledgeLayerPreview: '조회해 보기',
+      knowledgeLayerPreviewTip:
+        '지식 레이어에 질문 하나를 보내 모델이 실제로 검색 범위를 좁히는지, 인용문이 읽을 수 있는 문서로 연결되는지 확인하세요. 이 양식의 설정을 사용하므로 저장하기 전에 확인할 수 있습니다.',
+      knowledgeLayerPreviewQuestion: '질문 입력',
+      knowledgeLayerPreviewRun: '검색',
+      knowledgeLayerPreviewRunning: '검색 중…',
+      knowledgeLayerPreviewNeedsBinding:
+        '모델과 지식 데이터셋을 선택한 뒤 조회해 보세요',
+      ontologyPreviewFailed: '조회 실패',
+      ontologyPreviewMatched: '일치한 행 {{total}}개',
+      ontologyPreviewModel: '모델: {{name}} v{{version}}',
+      ontologyPreviewDegrade: '저하됨 ({{code}}): {{reason}}',
+      ontologyPreviewCitations:
+        '인용: 읽기 가능 {{resolvable}}개, 읽기 불가 {{unresolvable}}개',
+      ontologyPreviewUnreviewed: '아직 검토하지 않은 행 {{rows}}개',
+      ontologyReceiptRows: '가져온 행 {{carried}}개 / 전체 {{total}}개',
+      ontologyReceiptUncitable: '읽을 수 없는 인용 {{rows}}개',
+      ontologyPreviewMissingClasses: '인스턴스 없이 선언됨: {{classes}}',
+      ontologyPreviewCoverageTruncated:
+        '커버리지 스캔이 잘렸습니다 (행 {{sampled}}개 읽음, 제한 {{limit}}개)',
+      ontologyPreviewSuggested: '질문에서 도출한 제약: {{constraints}}',
+      ontologyPreviewNoAssertion:
+        '지식 데이터셋에서 일치하는 주장이 없습니다. 이는 커버리지 공백이지, 아무것도 없다는 뜻이 아닙니다.',
+      ontologyHypergraphSummary:
+        '사실 블록: {{blocks}}개 · 노드 커버리지 {{percent}}%',
+      ontologyHypergraphNoBlocks: '구성된 사실 블록이 없습니다',
+      ontologyHypergraphChunks: '원본 청크 {{count}}개',
+      ontologyEvidenceStructured: '구조화',
+      ontologyEvidenceSchemaFree: '스키마 비종속',
+      ontologyEvidenceNone: '근거 없음',
+      ontologyEvidenceStructuredHint:
+        '이 행들은 선언된 구조로 범위가 좁혀져 일치했습니다. 모델이 질문에 대해 말하는 내용으로 인용할 수 있습니다.',
+      ontologyEvidenceSchemaFreeHint:
+        '이 행들은 선언된 구조로 범위가 좁혀지지 않았습니다(이유는 위와 같음). 질문에 대한 모델의 선언이 아니라 단서로 읽으세요.',
+      ontologyEvidenceNoneHint:
+        '지식 데이터셋에서 주장이 반환되지 않았습니다. 이번 턴에서는 이 레이어로 답하지 마세요.',
+      ontologyAssertionUnreviewed: '미검토',
+      ontologyAssertionUncitable: '인용 가능한 원문 없음',
       system: '시스템 프롬프트',
       systemPlaceholder: `당신은 지능형 어시스턴트입니다. 당신의 주요 기능은 제공된 지식 베이스를 기반으로 질문에 답하는 것입니다.
 
@@ -1270,6 +1475,7 @@ export default {
       model: '모델',
       modelTip: '대규모 언어 채팅 모델',
       tokensSpent: '{{total}} 토큰 (입력 {{prompt}}, 출력 {{completion}})',
+      cacheHit: '캐시 적중 {{cached}} ({{percent}}%)',
       turnElapsed: '{{seconds}}초',
       decisionModel: '판단 모델',
       decisionModelTip:
@@ -1299,6 +1505,9 @@ export default {
       frequencyPenaltyMessage: 'Frequency penalty는 필수입니다',
       frequencyPenaltyTip:
         'Presence penalty와 유사하게, 모델이 동일한 단어를 자주 반복하는 경향을 줄입니다.',
+      repetitionPenalty: '반복 패널티',
+      repetitionPenaltyTip:
+        '이미 나타난 토큰에 패널티를 부여합니다. 1은 중립이며, 값이 높을수록 반복이 줄어듭니다. 이 매개변수를 지원하는 제공업체(예: vLLM)에서만 활성화하세요.',
       maxTokens: '최대 토큰',
       maxTokensMessage: '최대 토큰은 필수입니다',
       maxTokensTip: `모델의 최대 컨텍스트 크기입니다. 유효하지 않거나 잘못된 값을 입력하면 오류가 발생합니다. 기본값은 512입니다.`,
@@ -1312,6 +1521,64 @@ export default {
       thinkingDisabled: '비활성화',
       thinkingLevelNone: 'Naive',
       thinkingLevelAgentic: 'Agentic',
+      turn: {
+        process: '작업 보기',
+        reasoning: '추론',
+        starting: '연결 중',
+        running: '작업 중',
+        stopping: '중지 중',
+        recovering: '이전 요청이 중지되었는지 확인 중',
+        completed: '완료',
+        interrupted: '중지됨',
+        failed: '답변을 완료하지 못했습니다',
+        toolFailed: '실패',
+        rejected: '요청 거부됨',
+        unsaved: '답변을 저장하지 못했습니다',
+        attachment_unavailable:
+          '첨부 파일을 사용할 수 없습니다. 제거한 뒤 다시 업로드하세요.',
+        unknown: '전달 여부 확인 불가',
+        elapsed: '{{seconds}}초간 작업',
+        tools: '도구 · {{count}}',
+        commands: '명령 · {{count}}',
+        command: '명령',
+        commandRunning: '{{command}} 실행 중',
+        commandCompleted: '{{command}} 실행 완료',
+        commandFailed: '{{command}} 실행 실패',
+        commandStopped: '{{command}} 중지됨',
+        exitCode: '종료 코드 {{code}}',
+        truncated: '단계 {{count}}개, {{bytes}}바이트 생략',
+        queue: '대기열에 추가',
+        localQueue: '이 탭에서 대기 중 · {{count}}',
+        waiting: '이전 턴 대기 중',
+        sending: '전송 중',
+        changed: '채팅 설정이 변경되었습니다',
+        useSettings: '현재 설정 사용',
+        interrupt: '중단하고 전송',
+        interruptHint: '현재 턴을 중지하고 이 메시지를 다음에 전송합니다.',
+        send: '전송',
+        sendHint: '이 메시지를 지금 전송',
+        not_found: '요청을 찾을 수 없음',
+        check: '상태 확인',
+        retry: '다시 시도',
+        writing: '응답 작성 중',
+        waitingInput: '답변 대기 중',
+        retrieved: '검색된 소스',
+        runningTool: '{{tool}} 실행 중',
+        toolSemanticSearch: '시맨틱 검색',
+        toolKeywordSearch: '키워드 검색',
+        toolGrepChunks: '청크 grep',
+        toolListChunks: '청크 목록',
+        toolWebSearch: '웹 검색',
+        scrollToBottom: '맨 아래로 스크롤',
+        generating: '생성 중',
+        timeline: '타임라인',
+        timelineSearchPlaceholder: '질문과 답변 검색...',
+        timelineNoMatch: '일치하는 질문이나 답변이 없습니다',
+        editMessage: '편집 후 다시 전송',
+        editMessageHint: 'Enter로 전송 · Esc로 취소',
+        jumpToTop: '맨 위로 이동',
+        jumpToBottom: '최신으로 이동',
+      },
       naiveSettings: 'Naive',
       agenticSettings: 'Agentic',
       agenticTemplate: 'Agentic 템플릿',
@@ -1340,6 +1607,7 @@ export default {
       dateRange: '날짜 범위:',
       backendServiceApi: 'API 서버',
       createNewKey: '새 키 만들기',
+      createdTokenTip: '새 API 키를 지금 복사하세요. 다시 표시되지 않습니다.',
       created: '생성됨',
       action: '작업',
       embedModalTitle: '웹페이지에 삽입',
@@ -1420,6 +1688,9 @@ export default {
       linkupApiKeyTip:
         'Linkup을 선택하면 웹 검색 결과로 데이터셋 검색을 보완합니다.',
       linkupApiKeyMessage: 'Linkup API Key를 입력해 주세요',
+      octenApiKeyTip:
+        'Octen을 선택하면 웹 검색 하이라이트가 데이터셋 검색을 보완합니다.',
+      octenApiKeyMessage: 'Octen API 키를 입력하세요.',
       parallelApiKeyTip:
         'Parallel을 선택하면 검색 발췌문으로 데이터셋 검색을 보완합니다.',
       parallelApiKeyMessage: 'Parallel API Key를 입력해 주세요',
@@ -1441,6 +1712,9 @@ export default {
       specstreamApiKeyTip:
         'SpecStream을 선택하면 웹 검색 결과로 데이터셋 검색을 보완합니다.',
       specstreamApiKeyMessage: 'SpecStream API Key를 입력해 주세요',
+      taplineApiKeyTip:
+        'Tapline을 선택하면 Brave 웹 검색 결과가 데이터셋 검색을 보완합니다.',
+      taplineApiKeyMessage: 'Tapline API 키를 입력하세요.',
       tavilyApiKeyTip:
         'API 키가 올바르게 설정되면 Tavily 기반 웹 검색이 데이터셋 검색을 보완하는 데 사용됩니다.',
       tavilyApiKeyMessage: 'Tavily API 키를 입력해 주세요',
@@ -1557,6 +1831,8 @@ export default {
       dataSourceFieldClientId: 'Client ID',
       dataSourceFieldClientSecret: 'Client Secret',
       dataSourceFieldFolderPathOptional: '폴더 경로',
+      dataSourceFieldFolderPaths: '폴더 경로',
+      dataSourceFieldIncludeSubfolders: '하위 폴더 포함',
       dataSourceFieldBatchSize: '배치 크기',
       dataSourceFieldMailFolder: '메일 폴더',
       dataSourceFieldMailboxUserIds: '메일함 사용자 ID',
@@ -1838,6 +2114,8 @@ export default {
         '공개 RSS 또는 Atom 피드에 연결하여 피드 항목을 지식 베이스에 동기화합니다.',
       confluenceDescription:
         'Confluence 워크스페이스를 통합하여 문서를 검색합니다.',
+      filesystemDescription:
+        '이 컴퓨터의 폴더를 파일 복사 없이 원래 위치에서 인덱싱합니다.',
       s3Description:
         'AWS S3 버킷에 연결하여 저장된 파일을 가져오고 동기화합니다.',
       google_cloud_storageDescription:
@@ -1917,6 +2195,10 @@ export default {
         'Microsoft Graph를 통해 SharePoint 사이트를 연결하여 문서 라이브러리를 동기화합니다.',
       sharepointSiteUrlTip:
         '인덱싱할 SharePoint 사이트의 전체 URL (예: https://contoso.sharepoint.com/sites/MySite). Sites.Read.All 및 Files.Read.All 애플리케이션 권한이 있는 Azure AD 앱이 필요합니다 (관리자 동의).',
+      sharepointFolderPathsTip:
+        '선택 사항: 동기화할 폴더 경로(예: /Shared Documents/ProjectA). 비워 두면 전체 사이트를 동기화합니다.',
+      sharepointIncludeSubfoldersTip:
+        '하위 폴더 안의 파일까지 재귀적으로 동기화합니다.',
       azureDevOpsPatTip: 'Code (Read) 범위가 있는 개인 액세스 토큰입니다.',
       azureDevOpsBaseUrlTip:
         'Azure DevOps 인스턴스의 Base URL입니다(예: https://dev.azure.com, Azure DevOps Server 또는 폐쇄망 환경이라면 http://tfs.corp.local:8080/tfs). 비워두면 https://dev.azure.com을 사용합니다.',
@@ -2249,6 +2531,7 @@ export default {
       notConnected: '연결된 어시스턴트 또는 에이전트 없음',
       chatChannelAssistant: '채팅 어시스턴트',
       chatChannelAgent: '에이전트',
+      chatChannelChatTab: '채팅',
       chatChannelDesc: {
         clickclack: 'ClickClack 봇 연결',
         discord: 'Discord 봇 연결',
@@ -2285,6 +2568,17 @@ export default {
       profilePage: '프로필',
       preferences: '환경 설정',
       displayLanguage: '표시 언어',
+      workingDirectory: '작업 디렉터리',
+      workingDirectoryDescription:
+        'RAGFlow가 데이터베이스, 객체 스토리지, 로그를 보관하는 위치입니다. 저장은 선택만 기록하며, 사용하려면 앱을 다시 시작하세요.',
+      workingDirectoryNoMigration:
+        '기존 데이터는 이동하지 않습니다. 새 디렉터리는 비어 있는 상태로 시작하며, 기존 디렉터리는 변경되지 않습니다.',
+      workingDirectoryPick: '선택…',
+      workingDirectorySave: '저장',
+      workingDirectorySaved: '작업 디렉터리가 저장되었습니다',
+      workingDirectorySaveFailed: '작업 디렉터리를 저장하지 못했습니다',
+      workingDirectoryRestart:
+        '저장되었습니다. 새 작업 디렉터리를 사용하려면 앱을 다시 시작하세요.',
       avatar: '아바타',
       avatarTip: '프로필에 표시됩니다.',
       profileDescription: '프로필 사진과 개인 정보를 업데이트하세요.',
@@ -2608,6 +2902,39 @@ export default {
         },
       },
       somark: {
+        statusSignIn: '브라우저 로그인으로 인증됨',
+        statusApiKey: 'API 키로 인증됨',
+        statusOxr: 'OXR Free API 사용 중, 인증 필요 없음',
+        statusNone: '아직 인증되지 않음',
+        statusDetail: '프로젝트: {{project}} · {{site}} · {{date}}까지 유효',
+        statusExpired: '로그인이 만료되었습니다. 다시 로그인하세요.',
+        replaceSignIn: '로그인을 대체하려면 API 키를 입력하고 저장하세요.',
+        replaceByOxr:
+          '저장하면 OXR Free API로 전환하고 현재 자격 증명을 제거합니다.',
+        signInAgain: '다시 로그인',
+        useApiKey: 'API 키 사용',
+        useOxr: 'OXR Free API',
+        oxrLimits:
+          'API 키가 필요 없습니다. 파일당 최대 10MB / 20페이지이며, PDF, PNG, JPG, JPEG, BMP, TIF, TIFF, WebP만 지원합니다. 페이지 회전은 무시하고 사용량 조회는 제공하지 않습니다. 더 큰 파일은 SoMark API를 사용하세요.',
+        signInSite: '로그인할 SoMark 사이트 선택',
+        siteChina: '중국 (somark.cn)',
+        siteGlobal: '글로벌 (somark.ai)',
+        signIn: 'SoMark 로그인',
+        signInWaiting:
+          'SoMark 페이지에서 승인하세요. 페이지에 표시된 코드는 {{code}}이어야 합니다.',
+        signInOpenPage: '페이지 열기',
+        signInApproved: 'SoMark에 로그인되었습니다',
+        signInProject: '로그인됨, 프로젝트: {{project}}',
+        signInDenied: 'SoMark 인증이 취소되었습니다',
+        signInExpired: 'SoMark 인증이 만료되었습니다. 다시 시도하세요.',
+        signInFailed: 'SoMark에 로그인하지 못했습니다',
+        usageQuery: '사용량 확인',
+        usageFailed: 'SoMark 사용량을 확인하지 못했습니다',
+        usagePaid: '남은 유료 페이지',
+        usageFreeToday: '오늘 남은 무료 페이지',
+        usageFreeMonth: '이번 달 남은 무료 페이지',
+        usageUsed: '총 사용한 페이지',
+        usageOther: '삭제되었거나 할당되지 않은 프로젝트',
         modelNameMessage: '모델 이름을 입력해 주세요',
         baseUrl: 'Base URL',
         baseUrlMessage: 'Base URL을 입력해 주세요',
@@ -2947,6 +3274,10 @@ export default {
       pleaseUploadAtLeastOneFile: '최소 하나의 파일을 업로드해 주세요',
     },
     flow: {
+      manualChunker: 'Manual Chunker',
+      oneChunker: 'One Chunker',
+      qAChunker: 'QA Chunker',
+      pageChunker: 'Page Chunker',
       exportCurrentPage: '현재 페이지 내보내기',
       tags: '태그',
       agentCategory: '에이전트 카테고리',
@@ -3156,6 +3487,8 @@ export default {
       dataOperationsEntriesIncomplete:
         '실행하기 전에 모든 데이터 작업 항목을 입력하세요',
       invokeVariablesIncomplete: '실행하기 전에 모든 변수 매핑을 입력하세요',
+      invokeUrlMissing: '실행 전에 URL을 입력하세요',
+      invokeUrlInvalid: '실행 전에 올바른 URL을 입력하세요',
       addField: '옵션 추가',
       addMessage: '메시지 추가',
       loop: '루프',
@@ -3395,6 +3728,23 @@ export default {
         '선택한 채널의 기본 검색 서비스입니다. 에이전트 도구로 사용하면 에이전트가 호출할 때마다 해당 채널에서 지원하는 다른 서비스를 고를 수 있습니다.',
       search1APIApiKeyTip: '필수입니다. app.s1.dev에서 API Key를 생성하세요.',
       search1APICrawl: 'Search1API 크롤링',
+      tinyFishSearch: 'TinyFish',
+      tinyFishSearchDescription:
+        'TinyFish Search API로 웹, 뉴스, 연구 논문을 검색합니다. 각 결과에는 제목, URL, 스니펫이 포함됩니다. API 키가 필요합니다.',
+      tinyFishDomainType: '검색 분야',
+      tinyFishDomainTypeTip:
+        '검색할 대상입니다. 에이전트 도구로 사용하면 에이전트가 호출할 때마다 선택할 수 있습니다.',
+      tinyFishDomainTypeWeb: '웹',
+      tinyFishDomainTypeNews: '뉴스',
+      tinyFishDomainTypeResearchPaper: '연구 논문',
+      tinyFishLocation: '지역',
+      tinyFishLocationTip:
+        '지역별 결과를 위한 국가 코드(예: US, GB, DE). 비워 두면 언어를 따릅니다.',
+      tinyFishLanguage: '언어',
+      tinyFishLanguageTip:
+        '결과 언어 코드(예: en, fr, de). 비워 두면 지역을 따릅니다.',
+      tinyFishApiKeyTip:
+        '필수입니다. agent.tinyfish.ai에서 API 키를 생성하세요.',
       search1APICrawlDescription:
         'Search1API로 웹 페이지를 읽고 제목과 전체 내용을 반환합니다. API Key가 필요합니다.',
       search1APICrawlUrl: 'URL',
@@ -3412,6 +3762,78 @@ export default {
       searchApiTimePeriodMonth: '지난 1개월',
       searchApiTimePeriodYear: '지난 1년',
       searchApiApiKeyTip: '필수입니다. searchapi.io에서 API Key를 만드세요.',
+      automatioSearch: 'Automatio',
+      automatioSearchDescription:
+        'AI 에이전트 플랫폼 Automatio로 웹을 검색합니다. 각 결과에는 제목, URL, 짧은 미리보기, 그리고 알려진 경우 날짜가 포함됩니다. API 키가 필요합니다.',
+      automatioCountryTip:
+        '두 글자 국가 코드(예: us, de). 비워 두면 국가를 지정하지 않습니다.',
+      automatioLanguageTip:
+        '두 글자 언어 코드(예: en, de). 비워 두면 언어를 지정하지 않습니다.',
+      automatioApiKeyTip: '필수입니다. automatio.ai에서 API 키를 생성하세요.',
+      serpWizSearch: 'SerpWiz',
+      serpWizSearchDescription:
+        'SerpWiz Search API로 Google을 검색합니다. 각 결과에는 제목, URL, 설명, 그리고 알려진 경우 게시 날짜가 포함됩니다. API 키가 필요합니다.',
+      serpWizTimePeriod: '기간',
+      serpWizTimePeriodTip: '게시 시점을 기준으로 결과를 제한합니다.',
+      serpWizTimePeriodAny: '전체 기간',
+      serpWizTimePeriodHour: '지난 1시간',
+      serpWizTimePeriodDay: '지난 24시간',
+      serpWizTimePeriodWeek: '지난 1주',
+      serpWizTimePeriodMonth: '지난 1개월',
+      serpWizTimePeriodYear: '지난 1년',
+      serpWizApiKeyTip: '필수입니다. serpwiz.com에서 API 키를 생성하세요.',
+      exaSearch: 'Exa',
+      exaSearchDescription:
+        'Exa Search API 기반의 웹 검색 구성 요소입니다. 각 결과에는 제목, URL, 하이라이트(쿼리와 가장 잘 일치하는 구절), 그리고 알려진 경우 게시 날짜가 포함됩니다. API 키가 필요합니다.',
+      exaSearchType: '검색 유형',
+      exaSearchTypeTip:
+        'Auto는 품질과 속도의 균형을 맞춥니다. Lite는 대화형 에이전트를 위한 더 빠르고 비용이 낮은 검색입니다.',
+      exaSearchTypeAuto: 'Auto',
+      exaSearchTypeLite: 'Lite',
+      exaIncludeDomains: '도메인 포함',
+      exaIncludeDomainsTip:
+        '이 도메인의 결과만 반환합니다. 항목은 도메인, 경로가 포함된 도메인, 또는 *.example.com 같은 와일드카드 하위 도메인일 수 있습니다. 여러 도메인은 세미콜론으로 구분하세요.',
+      exaExcludeDomains: '도메인 제외',
+      exaExcludeDomainsTip:
+        '이 도메인의 결과는 절대 반환하지 않습니다. 여러 도메인은 세미콜론으로 구분하세요.',
+      exaDomainPlaceholder: 'example.com',
+      exaApiKeyTip: '필수입니다. dashboard.exa.ai에서 API 키를 생성하세요.',
+      octenSearch: 'Octen',
+      octenSearchDescription:
+        'Octen Web Search API로 실시간 웹을 검색합니다. 각 결과에는 제목, URL, 쿼리와 관련된 발췌문, 그리고 알려진 경우 게시 날짜가 포함됩니다. API 키가 필요합니다.',
+      octenTimeRange: '시간 범위',
+      octenTimeRangeTip: '최근 시간 범위로 결과를 제한합니다.',
+      octenTimeRangeAny: '전체 기간',
+      octenTimeRangeDay: '지난 1일',
+      octenTimeRangeWeek: '지난 1주',
+      octenTimeRangeMonth: '지난 1개월',
+      octenTimeRangeYear: '지난 1년',
+      octenApiKeyTip: '필수입니다. octen.ai에서 API 키를 생성하세요.',
+      gainflowSearch: 'Gainflow',
+      gainflowSearchDescription:
+        'Gainflow Search API로 실시간 웹을 검색합니다. 각 결과에는 제목, URL, 쿼리와 관련된 스니펫, 그리고 알려진 경우 게시 날짜가 포함됩니다. API 키가 필요합니다.',
+      gainflowFreshness: '최신성',
+      gainflowFreshnessTip: '최근 시간 범위로 결과를 제한합니다.',
+      gainflowFreshnessAny: '전체 기간',
+      gainflowFreshnessDay: '지난 1일',
+      gainflowFreshnessWeek: '지난 1주',
+      gainflowFreshnessMonth: '지난 1개월',
+      gainflowFreshnessYear: '지난 1년',
+      gainflowApiKeyTip:
+        '필수입니다. app.gainflow.ai/api-keys에서 API 키를 생성하세요.',
+      battleTraining: 'battle.training',
+      battleTrainingDescription:
+        'battle.training의 공개 아레나 API에서 래더, 봇, 최근 경기, 진행 중인 경기를 읽습니다. API 키가 필요 없습니다.',
+      battleTrainingOperation: '작업',
+      battleTrainingOperationTip:
+        '순위를 보려면 래더, 봇 하나를 보려면 봇, 끝난 경기를 보려면 최근 경기, 진행 중인 경기를 보려면 진행 중 경기를 선택하세요.',
+      battleTrainingOperationLadder: '래더',
+      battleTrainingOperationBot: '봇',
+      battleTrainingOperationMatches: '최근 경기',
+      battleTrainingOperationLive: '진행 중 경기',
+      battleTrainingBotName: '봇 이름',
+      battleTrainingBotNameTip:
+        '봇 프로필에서는 필수이고, 최근 경기에서는 선택적 필터이며, 래더와 진행 중 경기에서는 무시됩니다.',
       specStreamSearch: 'SpecStream',
       specStreamSearchDescription:
         'SpecStream Search API로 실시간 웹을 검색하고 제목, URL, 스니펫이 포함된 순위별 결과를 반환합니다. API Key가 필요합니다.',
@@ -3426,6 +3848,19 @@ export default {
       specStreamExtractUrl: 'URL',
       specStreamExtractUrlTip:
         '읽을 페이지 또는 문서의 HTTP 또는 HTTPS 절대 URL입니다. 에이전트 도구로 사용하면 에이전트가 URL을 제공합니다.',
+      scrapeDoExtract: 'Scrape.do 추출',
+      scrapeDoExtractDescription:
+        'Scrape.do API로 웹 페이지 하나를 읽고 제목과 텍스트를 Markdown으로 반환합니다. API 키가 필요합니다.',
+      scrapeDoApiKeyTip: '필수입니다. Scrape.do API 키를 입력하세요.',
+      scrapeDoExtractUrl: 'URL',
+      scrapeDoExtractUrlTip:
+        '읽을 페이지의 HTTP 또는 HTTPS 절대 URL입니다. 에이전트 도구로 사용하면 에이전트가 URL을 제공합니다.',
+      scrapeDoRender: 'JavaScript 렌더링',
+      scrapeDoRenderTip:
+        '페이지를 브라우저에서 열고 JavaScript를 실행한 뒤 읽습니다. 요청마다 Scrape.do 크레딧을 더 많이 사용합니다.',
+      scrapeDoSuper: '주거용 및 모바일 프록시',
+      scrapeDoSuperTip:
+        '주거용 및 모바일 프록시를 통해 요청을 보냅니다. 요청마다 Scrape.do 크레딧을 더 많이 사용합니다.',
       anySearchSearch: 'AnySearch',
       anySearchSearchDescription:
         'AnySearch를 통한 웹 및 분야별 검색입니다. 일반 웹 결과뿐 아니라 금융, 학술, 코드, 법률 등 분야별 결과를 제공합니다. API Key 없이 동작합니다.',
@@ -3435,6 +3870,15 @@ export default {
       anySearchExtract: 'AnySearch Extract',
       anySearchExtractDescription:
         'AnySearch로 웹 페이지 하나를 읽고 텍스트를 반환합니다. HTML, 텍스트, JSON, Markdown을 지원합니다(PDF나 Office 파일은 지원하지 않음). API Key 없이 동작합니다.',
+      oneCLIRequest: 'OneCLI',
+      oneCLIRequestDescription:
+        '에이전트가 키를 직접 보관하지 않고도 API를 호출할 수 있게 합니다. 요청은 OneCLI 게이트웨이를 거치며, 게이트웨이가 보관함의 키를 추가합니다. 에이전트 세션에 허용한 서비스에만 접근할 수 있으며, OneCLI에서 세션을 종료하거나 일시 중지하면 호출이 중단됩니다.',
+      oneCLISessionToken: '세션 토큰',
+      oneCLISessionTokenTip:
+        'OneCLI 에이전트 세션의 토큰입니다. oc_agent_로 시작합니다. API 키가 아니며, 세션이 부여받은 서비스에만 세션이 끝날 때까지 사용할 수 있습니다.',
+      oneCLIApiUrl: 'OneCLI API URL',
+      oneCLIApiUrlTip:
+        'OneCLI Cloud를 사용하면 비워 두세요. 자체 호스팅 OneCLI라면 해당 API 주소를 입력하세요.',
       anySearchExtractUrl: 'URL',
       anySearchExtractUrlTip:
         '읽을 페이지의 HTTP 또는 HTTPS 절대 URL입니다. 에이전트 도구로 사용하면 에이전트가 URL을 제공합니다.',
@@ -3811,6 +4255,25 @@ export default {
       input: '입력',
       output: '출력',
       parameter: '파라미터',
+      invokeParamsHint:
+        '키는 매개변수 이름이며, 값에는 모든 JSON 값을 사용할 수 있습니다. 업스트림 변수를 참조하려면 {"$ref": "variable"} 형식을 사용하세요.',
+      invokeParamsQueryHint:
+        'GET과 DELETE는 이 매개변수를 URL의 쿼리 매개변수로 추가합니다.',
+      invokeParamsBodyHint:
+        'POST와 PUT은 이 매개변수를 JSON 요청 본문으로 전송합니다.',
+      invokeParamsInvalidJson: '매개변수는 올바른 JSON이어야 합니다.',
+      invokeParamsNotObject:
+        '매개변수는 매개변수 이름을 키로 하는 JSON 객체여야 합니다.',
+      invokeParamsBlankKey: '매개변수 이름은 비어 있을 수 없습니다.',
+      invokeParamsNullValue: '값은 null일 수 없습니다.',
+      invokeParamsEmptyValue: '값은 빈 문자열일 수 없습니다.',
+      invokeParamsInvalidRef:
+        '참조는 {"$ref": "variable"} 형식으로 작성해야 하며, 변수 이름은 비어 있지 않아야 합니다.',
+      invokeParamsInvalidRefType:
+        '참조 유형은 "string" 또는 "object"여야 합니다.',
+      invokeParamsKeyDuplicate: '매개변수 이름이 이미 존재합니다.',
+      invokeParamsNameRequired: '매개변수 이름을 입력하세요.',
+      invokeParamsRefRequired: '참조할 변수를 선택하세요.',
       howUseId: '에이전트 ID를 어떻게 사용하나요?',
       content: '내용',
       operationResults: '작업 결과',
@@ -3918,6 +4381,9 @@ export default {
           '나중에 빠르게 찾을 수 있도록 이 버전에 기억하기 쉬운 별칭을 붙이세요.',
         outdated:
           '설정된 파이프라인 버전이 최신 버전이 아니며, 자동으로 업데이트되지 않습니다.',
+        multipleExtractorsPublishHint:
+          '게시할 수 없습니다. 파이프라인은 Extractor 구성 요소를 최대 1개까지 지원합니다. Extractor 노드를 하나만 남기세요.',
+        multipleExtractorsVersionHint: 'Extractor가 여러 개라 사용할 수 없음',
         delete: '버전 삭제',
         deleteConfirmTitle: '이 버전을 삭제하시겠습니까?',
         deleteConfirmContent:
@@ -4045,6 +4511,7 @@ export default {
         anySearchSearch: 'AnySearch로 검색 중',
         anySearchDiscover: 'AnySearch 분야 조회 중',
         anySearchExtract: 'AnySearch로 페이지 읽는 중',
+        oneCLIRequest: 'OneCLI로 API 호출 중',
         tavilyExtract: '페이지 읽는 중',
         exeSQL: '데이터베이스 쿼리 중',
         google: '웹 검색 중',
@@ -4141,6 +4608,9 @@ export default {
       compiler: 'Compiler',
       compilerDescription:
         '지식 컴파일 템플릿을 사용해 문서 chunk를 구조화된 아티팩트로 컴파일합니다.',
+      memoryMessage: '메시지',
+      memoryMessageDescription:
+        '메모리 파이프라인을 시작합니다. 메모리 작업이 처리 중인 대화를 게시하여 후속 추출 노드가 읽을 수 있게 합니다.',
       outputFormat: '출력 형식',
       fileFormatOptions: {
         pdf: 'PDF',
@@ -4148,8 +4618,10 @@ export default {
         image: '이미지',
         email: '이메일',
         markdown: 'Markdown',
+        'text&markdown': '텍스트 및 마크업',
         'text&code': '텍스트 & 코드',
         html: 'HTML',
+        word: 'Word',
         doc: 'DOC',
         docx: 'DOCX',
         slides: 'PPTX',
@@ -4248,6 +4720,15 @@ Important structured information may include: names, dates, locations, events, k
         embedding: '임베딩',
       },
       filenameEmbeddingWeight: '파일 이름 임베딩 가중치',
+      memoryWindowChars: '윈도우 문자 수',
+      memoryWindowCharsTip:
+        '대화를 이 문자 수만큼의 컴파일 단위로 나누며, 문단·줄·문장 경계에서 자릅니다. 문장 중간에서는 자르지 않습니다. 3000은 hindsight의 retain chunker와 동일합니다.',
+      memoryWindowTurns: '윈도우 턴 수',
+      memoryWindowTurnsTip:
+        '한 윈도우에 담을 수 있는 최대 대화 턴 수입니다. 기본값은 30입니다.',
+      memoryWindowGapMinutes: '세션 간격 (분)',
+      memoryWindowGapMinutesTip:
+        '이보다 긴 침묵은 윈도우를 끝내고 새 세션을 시작합니다. 기본값은 30입니다.',
       tokenizerFieldsOptions: {
         text: '처리된 텍스트',
         keywords: '키워드',
@@ -4407,6 +4888,10 @@ Important structured information may include: names, dates, locations, events, k
       exitBulkManage: '일괄 관리 종료',
       selected: '선택됨',
       noServerSelected: 'MCP 서버를 하나 이상 선택해 주세요',
+      preset: '프리셋',
+      presetPlaceholder: '프리셋 선택 (선택 사항)',
+      presetTokenTip: 'Authorization Token에 API 키를 입력하세요.',
+      getApiKey: 'API 키 받기',
     },
     search: {
       searchApps: '앱 검색',
@@ -4442,6 +4927,7 @@ Important structured information may include: names, dates, locations, events, k
       selectLocalePlaceholder: '지역 선택',
     },
     language: {
+      portuguese: '포르투갈어',
       english: '영어',
       chinese: '중국어',
       spanish: '스페인어',
