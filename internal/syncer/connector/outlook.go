@@ -758,19 +758,23 @@ func (m outlookMessage) toSourceDocument(userID, folder string, windowEnd time.T
 		metadata["primary_owners"] = []map[string]string{outlookOwnerMetadata(from)}
 	}
 
-	extension := ".txt"
+	fingerprint := contentFingerprint(blob)
 	if bodyType == "html" {
-		extension = ".html"
+		// Previously these plain-text documents were stored as HTML. A new
+		// revision makes the sink reparse them when the message is read again.
+		fingerprint = stableFingerprint(map[string]any{"outlook_plain_text": fingerprint})
 	}
+	// Both body types have been converted to plain text. Parsing this document
+	// as HTML would discard sender addresses and literal angle-bracketed text.
 	return SourceDocument{
 		SourceID:           m.ID,
 		SemanticIdentifier: subject,
-		Extension:          extension,
+		Extension:          ".txt",
 		Blob:               blob,
 		UpdatedAt:          updatedAt,
 		SizeBytes:          int64(len(blob)),
 		Metadata:           metadata,
-		Fingerprint:        contentFingerprint(blob),
+		Fingerprint:        fingerprint,
 	}, true
 }
 
