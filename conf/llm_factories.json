@@ -3625,6 +3625,14 @@
             "url": "https://api.straitly.ai/v1"
         },
         {
+            "name": "Saetta AI",
+            "logo": "",
+            "tags": "LLM,IMAGE2TEXT",
+            "status": "1",
+            "llm": [],
+            "url": "https://saettaai.com/api/v1"
+        },
+        {
             "name": "Sarvam",
             "logo": "",
             "tags": "LLM,IMAGE2TEXT",

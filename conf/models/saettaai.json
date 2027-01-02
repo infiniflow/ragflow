@@ -1,0 +1,25 @@
+{
+  "name": "Saetta AI",
+  "url": {
+    "default": "https://saettaai.com/api/v1"
+  },
+  "url_suffix": {
+    "chat": "chat/completions",
+    "models": "models"
+  },
+  "class": "saettaai",
+  "models": [
+    {
+      "name": "saetta-ai",
+      "context_length": 220000,
+      "max_output": 32768,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "tools": {
+        "support": true
+      }
+    }
+  ]
+}
