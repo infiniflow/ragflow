@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"io"
 	"mime/multipart"
 	"net/textproto"
@@ -38,7 +39,7 @@ import (
 
 func mustParseEML(t *testing.T, reader io.Reader, fields []string) map[string]any {
 	t.Helper()
-	content, err := parseEMLWithError(reader, fields)
+	content, _, err := parseEMLWithError(reader, fields)
 	if err != nil {
 		t.Fatalf("parseEMLWithError: %v", err)
 	}
@@ -84,6 +85,7 @@ func TestEmailParserHTMLBodySelection(t *testing.T) {
 		{"plain alternative", "Keep the plain body.", "Keep the plain body.", []string{"body"}},
 		{"blank alternative", " \t ", "仓库 & dispatch\nNext line\nFriday", []string{"body"}},
 		{"body not selected", "", "", []string{"subject"}},
+		{"only attachments selected", "", "", []string{"attachments"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			message := "Subject: Dispatch\r\nContent-Type: multipart/alternative; boundary=parts\r\n\r\n" +
@@ -99,7 +101,7 @@ func TestEmailParserHTMLBodySelection(t *testing.T) {
 			if got, _ := item["text"].(string); got != tc.want {
 				t.Errorf("text = %q, want %q", got, tc.want)
 			}
-			if tc.name == "body not selected" {
+			if !slices.Contains(tc.fields, "body") {
 				for _, key := range []string{"text", "text_html"} {
 					if _, ok := item[key]; ok {
 						t.Errorf("unselected body field %q is present", key)
@@ -109,6 +111,108 @@ func TestEmailParserHTMLBodySelection(t *testing.T) {
 				t.Errorf("text_html = %q, want original HTML %q", got, htmlBody)
 			}
 		})
+	}
+}
+
+// Each inline child of a mixed message is a body of its own, so plain text in
+// one must not hide the HTML of another.
+func TestEmailParserMixedBodyParts(t *testing.T) {
+	part := func(contentType, payload string) string {
+		return "Content-Type: " + contentType + "\r\n\r\n" + payload
+	}
+	group := func(subtype, boundary string, parts ...string) string {
+		delimiter := "\r\n--" + boundary
+		return part("multipart/"+subtype+"; boundary="+boundary,
+			delimiter+"\r\n"+strings.Join(parts, delimiter+"\r\n")+delimiter+"--\r\n")
+	}
+	note := part("text/plain", "Order 42")
+	footer := part("text/plain", "-- \r\nops mailing list\r\n")
+	detail := part("text/html", "<p>Gate A &amp; B</p>")
+	table := part("text/html", "<p>Stock</p><table><tr><td>Hangzhou</td><td>22393</td></tr></table><p>End</p>")
+	versions := group("alternative", "versions", note, part("text/html", "<b>Duplicate</b>"))
+	blankPlain := group("alternative", "blank", part("text/plain", " \r\n"), detail)
+	related := group("related", "related", detail, part("image/png", "png"))
+	attached := part("text/plain\r\nContent-Disposition: attachment; filename=log.txt", "attached log")
+
+	for _, tc := range []struct {
+		name, message string
+		want          []string
+	}{
+		{"HTML then plain footer", group("mixed", "outer", detail, footer), []string{"Gate A & B\n-- \r\nops mailing list\r\n"}},
+		{"plain note then HTML", group("mixed", "outer", note, detail), []string{"Order 42\nGate A & B"}},
+		{"table between texts", group("mixed", "outer", note, table, footer), []string{"Order 42\nStock", "<table>", "End", "-- \r\nops mailing list\r\n"}},
+		{"inline image then footer", group("mixed", "outer", related, footer), []string{"Gate A & B\n-- \r\nops mailing list\r\n"}},
+		{"separate alternatives", group("mixed", "outer", versions, blankPlain), []string{"Order 42\nGate A & B"}},
+		{"nested mixed", group("mixed", "outer", group("mixed", "inner", detail, attached), footer), []string{"Gate A & B\n-- \r\nops mailing list\r\n", "attached log"}},
+		{"signed", group("signed", "outer", group("mixed", "inner", detail, footer), part("application/pgp-signature", "sig")), []string{"Gate A & B\n-- \r\nops mailing list\r\n"}},
+		{"plain and HTML version side by side", group("mixed", "outer", note, part("text/html", "<p>Order <b>42</b></p>"), footer), []string{"Order 42\n-- \r\nops mailing list\r\n"}},
+		{"repeated text with a table", group("mixed", "outer", part("text/plain", "Stock"), table), []string{"Stock\nStock", "<table>", "End"}},
+		{"texts that start alike", group("mixed", "outer", note, part("text/html", "<p>Order 43</p>")), []string{"Order 42\nOrder 43"}},
+		{"HTML version before a wrapped plain version", group("mixed", "outer", part("text/html", "<p>Order <b>42</b> shipped</p>"), part("text/plain", "Order 42\r\nshipped")), []string{"Order 42\r\nshipped"}},
+		{"HTML repeats part of a plain text", group("mixed", "outer", part("text/plain", "Gate A & B closes"), detail), []string{"Gate A & B closes\nGate A & B"}},
+		{"related HTML and plain text", group("related", "outer", detail, footer), []string{"Gate A & B\n-- \r\nops mailing list\r\n"}},
+		{"unreadable HTML", group("mixed", "outer", note, part("text/html", strings.Repeat("<div>", 600)+"x"), detail), []string{"Order 42\nGate A & B"}},
+		{"plain and HTML table version", group("mixed", "outer", part("text/plain", "Stock\r\nHangzhou 22393\r\nEnd"), table), []string{"Stock\r\nHangzhou 22393\r\nEnd"}},
+		{"image in a layout table", group("mixed", "outer", note, part("text/html", "<table><tr><td><img src=cid:logo></td></tr></table>")), []string{"Order 42"}},
+		{"image table without plain text", group("mixed", "outer", part("text/plain", " \r\n"), part("text/html", "<table><tr><td><img src=cid:logo></td></tr></table>")), []string{"", "<table>"}},
+		{"image and text in a cell", group("mixed", "outer", note, part("text/html", "<table><tr><td><img src=cid:logo>Order (42)</td></tr></table>")), []string{"Order 42", "<table>"}},
+		{"named image", group("mixed", "outer", note, part("text/html", "<table><tr><td>Order 42<img src=cid:logo alt=Approved></td></tr></table>")), []string{"Order 42", "<table>"}},
+		{"table with more rows than the plain text", group("mixed", "outer", note, part("text/html", "<table><tr><td>Order 42</td></tr><tr><td>Gate A</td></tr></table>")), []string{"Order 42", "<table>"}},
+		{"table caption", group("mixed", "outer", part("text/plain", "Hangzhou 22393"), part("text/html", "<table><caption>Stock</caption><tr><td>Hangzhou</td><td>22393</td></tr></table>")), []string{"Hangzhou 22393", "<table>"}},
+		{"HTML without text", group("mixed", "outer", note, part("text/plain", " \r\n"), part("text/html", "<img src=logo.png>")), []string{"Order 42\n \r\n"}},
+		{"one HTML text in two parts", group("mixed", "outer", part("text/html", "<p>Gate <b>A"), part("text/html", "& B</b> opens</p>")), []string{"Gate A & B opens"}},
+		{"HTML parts", group("mixed", "outer", detail, part("text/html", "<p>Footer</p>")), []string{"Gate A & B\nFooter"}},
+		{"plain parts keep their bytes", group("mixed", "outer", versions, footer), []string{"Order 42\n-- \r\nops mailing list\r\n"}},
+		{"mixed HTML version of a plain text", group("alternative", "outer", note, group("mixed", "inner", detail, attached)), []string{"Order 42", "attached log"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := NewEmailParser().ParseWithResult(t.Context(), "dispatch.eml", []byte(tc.message))
+			if result.Err != nil {
+				t.Fatal(result.Err)
+			}
+			var got []string
+			for _, item := range result.JSON {
+				if table, ok := item.(TableItem); ok {
+					got = append(got, "<table>")
+					if row := table.Table.Grid[0]; len(row) > 1 && row[1].Text != "22393" {
+						t.Errorf("table cell = %q, want 22393", row[1].Text)
+					}
+					continue
+				}
+				text, _ := item.ToMap()["text"].(string)
+				got = append(got, text)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("items = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestEmailParserUnreadableHTMLBody(t *testing.T) {
+	// The HTML parser stops at 512 open elements.
+	nested := "Content-Type: text/html\r\n\r\n" + strings.Repeat("<div>", 600) + "x"
+	if result := NewEmailParser().ParseWithResult(t.Context(), "notice.eml", []byte(nested)); result.Err == nil {
+		t.Error("a message with only unreadable HTML must fail")
+	}
+	withNote := func(part string) []byte {
+		return []byte("Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n\r\nOrder 42\r\n--b\r\n" + part + "\r\n--b--\r\n")
+	}
+	const readable = "Content-Type: text/html\r\n\r\n<p>Gate A</p>"
+	forwarded := "Content-Type: message/rfc822\r\nContent-Disposition: attachment; filename=inner.eml\r\n\r\n" +
+		strings.ReplaceAll(string(withNote(nested)), "=b\r", "=c\r")
+	forwarded = strings.ReplaceAll(forwarded, "--b", "--c")
+	for _, parts := range []string{nested, nested + "\r\n--b\r\n" + readable, forwarded} {
+		result := NewEmailParser().ParseWithResult(t.Context(), "notice.eml", withNote(parts))
+		if result.Err != nil || len(result.Warnings) != 1 {
+			t.Errorf("err = %v, warnings = %q, want the plain text and one warning", result.Err, result.Warnings)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	result := NewEmailParser().ParseWithResult(ctx, "notice.eml", withNote(readable))
+	if !errors.Is(result.Err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", result.Err)
 	}
 }
 
@@ -1524,7 +1628,7 @@ func TestReadMailBody_AttachmentPreservesRaw(t *testing.T) {
 	ap.Write([]byte(base64.StdEncoding.EncodeToString(gbk)))
 	mw.Close()
 
-	_, _, attachments := readMailBody(strings.NewReader(buf.String()), "multipart/mixed; boundary="+mw.Boundary(), "", true)
+	_, attachments := readMailBody(strings.NewReader(buf.String()), "multipart/mixed; boundary="+mw.Boundary(), "", true)
 	if len(attachments) != 1 {
 		t.Fatalf("expected 1 attachment, got %d: %#v", len(attachments), attachments)
 	}
@@ -1856,9 +1960,9 @@ func TestReadMailBody_DeclaredBodyCharsets(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			text, _, _ := readMailBody(strings.NewReader(string(tt.body)), "text/plain; charset="+tt.charset, "", false)
-			if text != "中文" {
-				t.Errorf("readMailBody(charset=%s) = %q, want 中文", tt.charset, text)
+			body, _ := readMailBody(strings.NewReader(string(tt.body)), "text/plain; charset="+tt.charset, "", false)
+			if body.text != "中文" {
+				t.Errorf("readMailBody(charset=%s) = %q, want 中文", tt.charset, body.text)
 			}
 		})
 	}

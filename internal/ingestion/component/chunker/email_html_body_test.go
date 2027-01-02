@@ -28,10 +28,13 @@ func TestGeneralChunkerKeepsHTMLOnlyEmailBody(t *testing.T) {
 		`<p>Shipment FX0225 arrives on Friday.</p><p>Contact: Alice &amp; Bob.</p>` +
 		`<table><tr><th>Depot</th><th>Units</th></tr><tr><td>Hangzhou</td><td>22393</td></tr></table>` +
 		`<p>Please confirm receipt.</p><script>script-noise</script></body></html>`
-	for _, message := range []struct{ name, headers, payload string }{
-		{"single part", "Content-Type: text/html; charset=utf-8", body},
+	for _, message := range []struct{ name, headers, payload, footer string }{
+		{"single part", "Content-Type: text/html; charset=utf-8", body, ""},
 		{"multipart related", "Content-Type: multipart/related; boundary=parts",
-			"--parts\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + body + "\r\n--parts--\r\n"},
+			"--parts\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + body + "\r\n--parts--\r\n", ""},
+		{"multipart mixed with plain footer", "Content-Type: multipart/mixed; boundary=parts",
+			"--parts\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + body +
+				"\r\n--parts\r\nContent-Type: text/plain\r\n\r\nops mailing list\r\n--parts--\r\n", "ops mailing list"},
 	} {
 		t.Run(message.name, func(t *testing.T) {
 			eml := "Subject: Shipment notice\r\nMIME-Version: 1.0\r\n" + message.headers + "\r\n\r\n" + message.payload
@@ -49,7 +52,7 @@ func TestGeneralChunkerKeepsHTMLOnlyEmailBody(t *testing.T) {
 				"name": "notice.eml", "file_type": "email", "json": parsed.JSON,
 			})
 			text := strings.Join(outputTexts(t, out), "\n")
-			for _, want := range []string{"Shipment FX0225 arrives on Friday.", "Contact: Alice & Bob.", "Hangzhou", "22393", "Please confirm receipt."} {
+			for _, want := range []string{"Shipment FX0225 arrives on Friday.", "Contact: Alice & Bob.", "Hangzhou", "22393", "Please confirm receipt.", message.footer} {
 				if !strings.Contains(text, want) {
 					t.Errorf("indexed text missing %q: %q", want, text)
 				}
