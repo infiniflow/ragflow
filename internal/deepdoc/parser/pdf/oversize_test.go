@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
+	"ragflow/internal/deepdoc/parser/pdf/util"
 )
 
 type failedDetect struct{ recordingAnalyzer }
@@ -76,9 +77,65 @@ func TestOversizeWindows(t *testing.T) {
 
 func TestOversizePreview(t *testing.T) {
 	eng := wideEngine{MockEngine: &MockEngine{NumPages: 1}}
-	out, err := CropLargePage(&eng, []pdf.Position{{PageNumbers: []int{0}, Left: 8500, Right: 8600, Top: 20, Bottom: 60}}, false)
+	out, err := CropLargePage(&eng, []pdf.Position{{PageNumbers: []int{0}, Left: 8500, Right: 8600, Top: 20, Bottom: 60}}, nil)
 	if err != nil || out == nil || eng.clip.Min.X < 25000 || eng.clip.Dx() > 310 {
 		t.Fatal("preview did not directly crop region", eng.clip)
+	}
+	pos := pdf.Position{PageNumbers: []int{0}, Left: 8500, Right: 8600, Top: 200, Bottom: 240}
+	out, err = CropLargePage(&eng, nil, []util.TextRegion{{Position: pos}})
+	if err != nil || out == nil || out.Bounds().Size() != image.Pt(300, 120) || eng.clip.Dy() != 192 {
+		t.Fatal("unused search rows leaked into the preview or were not rendered", eng.clip, err)
+	}
+
+	// At 2 px/pt the search extends 24 px above, but the next table is only 10 px below.
+	pos.Left, pos.Right = 0, 2048
+	out, err = CropLargePage(&eng, []pdf.Position{pos}, []util.TextRegion{{Position: pos, MaxBottom: 245}})
+	if err != nil || out == nil || out.Bounds().Size() != image.Pt(4096, 80) || eng.clip != image.Rect(0, 376, 4096, 490) {
+		t.Fatal("scaled preview exceeded the search or table boundary", eng.clip, err)
+	}
+}
+
+func TestOversizeTextPixelBudget(t *testing.T) {
+	eng := &wideEngine{MockEngine: &MockEngine{NumPages: 1}}
+	// A 3984 x 3984 body fits at 3 px/pt until the search rows are added.
+	var text []util.TextRegion
+	for _, x := range []float64{0, 2000} {
+		text = append(text, util.TextRegion{Position: pdf.Position{PageNumbers: []int{0}, Left: x, Right: x + 1328, Top: 496, Bottom: 1824}})
+		plan, crops, err := planLargePage(eng, nil, text)
+		if err != nil || len(plan) != len(text) {
+			t.Fatalf("expected %d renders, got %v, %v", len(text), plan, err)
+		}
+		pixels := 0
+		for i, r := range plan {
+			pixels += r.clip.Dx() * r.clip.Dy()
+			if r.scale != plan[0].scale || r.scale < 2 || r.clip.Dy() <= crops[i].Body.Dy() {
+				t.Errorf("lost resolution or correction rows: %v", r)
+			}
+		}
+		if pixels > 16_000_000 {
+			t.Errorf("planned %d pixels", pixels)
+		}
+	}
+}
+
+func TestOversizeTextCanvasBudget(t *testing.T) {
+	eng := &wideEngine{MockEngine: &MockEngine{NumPages: 1}}
+	// The windows are small individually, but each tall field adds a row
+	// as wide as the heading to the stitched canvas.
+	text := []util.TextRegion{{Position: pdf.Position{PageNumbers: []int{0}, Left: 96, Right: 1304, Top: 46, Bottom: 74}}}
+	for _, x := range []float64{194, 494, 794} {
+		text = append(text, util.TextRegion{Position: pdf.Position{PageNumbers: []int{0}, Left: x, Right: x + 32, Top: 296, Bottom: 1604}})
+	}
+	plan, _, err := planLargePage(eng, nil, text)
+	if err != nil || len(plan) != len(text) {
+		t.Fatalf("expected four regions, got %v, %v", plan, err)
+	}
+	height := 6 * (len(plan) - 1)
+	for _, r := range plan {
+		height += r.clip.Dy()
+	}
+	if width := plan[0].clip.Dx(); width*height > MaxCropPixels || width < 3000 {
+		t.Fatalf("unexpected stitched canvas %dx%d", width, height)
 	}
 }
 
@@ -86,10 +143,10 @@ func TestCropLargePageMixedAndLimits(t *testing.T) {
 	eng := &wideEngine{MockEngine: &MockEngine{NumPages: 2}}
 	small := pdf.Position{PageNumbers: []int{1}, Right: 10, Bottom: 10}
 	large := pdf.Position{PageNumbers: []int{0}, Right: 10, Bottom: 10}
-	if img, err := CropLargePage(eng, []pdf.Position{small}, false); img != nil || err != nil {
+	if img, err := CropLargePage(eng, []pdf.Position{small}, nil); img != nil || err != nil {
 		t.Fatal("normal page skipped the cache", err)
 	}
-	if img, err := CropLargePage(eng, []pdf.Position{large, small}, false); err != nil || img == nil || img.Bounds().Dy() < 60 {
+	if img, err := CropLargePage(eng, []pdf.Position{large, small}, nil); err != nil || img == nil || img.Bounds().Dy() < 60 {
 		t.Fatal("mixed page crop", img, err)
 	}
 	for _, tc := range []struct {
@@ -100,12 +157,12 @@ func TestCropLargePageMixedAndLimits(t *testing.T) {
 		{pdf.Position{PageNumbers: []int{0}, Right: 1600, Bottom: 1600}, "pixels"},
 		{pdf.Position{PageNumbers: []int{1}, Left: 800, Right: 810, Bottom: 10}, "invalid"},
 	} {
-		if img, err := CropLargePage(eng, []pdf.Position{large, tc.pos}, false); img != nil || err == nil || !strings.Contains(err.Error(), tc.reason) {
+		if img, err := CropLargePage(eng, []pdf.Position{large, tc.pos}, nil); img != nil || err == nil || !strings.Contains(err.Error(), tc.reason) {
 			t.Errorf("expected %s, got %v", tc.reason, err)
 		}
 	}
 	eng.err = errors.New("render failure")
-	if img, err := CropLargePage(eng, []pdf.Position{large}, false); img != nil || !errors.Is(err, eng.err) {
+	if img, err := CropLargePage(eng, []pdf.Position{large}, nil); img != nil || !errors.Is(err, eng.err) {
 		t.Fatal(err)
 	}
 }

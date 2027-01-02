@@ -885,6 +885,8 @@ func (c *CLI) ExecuteDeepDocCommand(commandCount int, cmd *Command) (ResponseIf,
 		return c.DeepDocLoadModel(commandCount, cmd)
 	case "deepdoc_unload_model":
 		return c.DeepDocUnloadModel(commandCount, cmd)
+	case "deepdoc_infer_model":
+		return c.DeepDocInferModel(commandCount, cmd)
 	case "deepdoc_list_devices":
 		return c.DeepDocListDevices(commandCount, cmd)
 	case "deepdoc_start_service":
@@ -895,8 +897,10 @@ func (c *CLI) ExecuteDeepDocCommand(commandCount int, cmd *Command) (ResponseIf,
 		return c.DeepDocShowService(commandCount, cmd)
 	case "deepdoc_add_worker":
 		return c.DeepDocAddWorker(commandCount, cmd)
-	case "deepdoc_delete_worker":
-		return c.DeepDocDeleteWorker(commandCount, cmd)
+	case "deepdoc_remove_worker":
+		return c.DeepDocRemoveWorker(commandCount, cmd)
+	case "deepdoc_list_features":
+		return c.CommonListFeaturesCommand(commandCount, cmd)
 
 	default:
 		return nil, fmt.Errorf("command '%s' would be executed with API", cmd.Type)

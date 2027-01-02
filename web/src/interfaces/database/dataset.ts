@@ -42,10 +42,12 @@ export interface IDataset {
   embedding_model_name?: string;
   size?: number;
   graphrag_task_finish_at: string;
+  graphrag_task_finish_time?: number;
   graphrag_task_id: Nullable<string>;
   id: string;
   language: string;
   mindmap_task_finish_at: null;
+  mindmap_task_finish_time?: number;
   mindmap_task_id: Nullable<string>;
   name: string;
   nickname: string;
@@ -60,6 +62,7 @@ export interface IDataset {
   // True when the pinned version is not the canvas latest (design D1/D2/D3).
   pipeline_version_outdated?: boolean;
   raptor_task_finish_at: string;
+  raptor_task_finish_time?: number;
   raptor_task_id: string;
   similarity_threshold: number;
   status: string;
@@ -304,6 +307,7 @@ export interface IArtifactGraphRelation {
   from: string;
   to: string;
   type?: string;
+  source_chunk_ids?: string[];
 }
 
 export interface IArtifactGraph {

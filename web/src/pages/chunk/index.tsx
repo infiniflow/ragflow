@@ -49,7 +49,8 @@ import { hasEditPermission } from '@/ee/utils/permission-util';
 import FileIcon from '@/components/file-icon';
 import { TruncatedText } from '@/components/truncated-text';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
+import { PageFrame } from '@/components/page-frame';
+import { CardContent } from '@/components/ui/card';
 import message from '@/components/ui/message';
 import { RAGFlowPagination } from '@/components/ui/ragflow-pagination';
 import {
@@ -62,6 +63,7 @@ import {
   QueryStringMap,
   useNavigatePage,
 } from '@/hooks/logic-hooks/navigate-hooks';
+import { useGetKnowledgeSearchParams } from '@/hooks/route-hook';
 import { useClearSelectionOnPageChange } from '@/hooks/logic-hooks/use-clear-selection-on-page-change';
 import { useSidebarCollapse } from '@/layouts/components/app-sidebar/use-sidebar-collapse';
 import { getExtension } from '@/utils/document-util';
@@ -71,6 +73,7 @@ import { ArrowLeft } from 'lucide-react';
 const EMPTY_POSITIONS: number[][] = [];
 
 function Chunk() {
+  const { knowledgeId: datasetId } = useGetKnowledgeSearchParams();
   const [filterChunkIds, setFilterChunkIds] = useState<string[]>([]);
   const [selectedChunkIds, setSelectedChunkIds] = useState<string[]>([]);
   // The artifact tree publishes its claims / evidence content upward; the page
@@ -309,8 +312,8 @@ function Chunk() {
   );
 
   return (
-    <main className="h-full flex flex-col">
-      <Card className="m-2.5 ml-0 flex-1 h-0 p-0 bg-transparent shadow-none flex flex-col">
+    <main className="h-full pt-2.5">
+      <PageFrame>
         <header className="flex shrink-0 items-center gap-2 p-5 border-b-0.5 border-b-border-button">
           <Button
             variant="ghost"
@@ -352,6 +355,9 @@ function Chunk() {
                   onChunkIdsChange={handleChunkIdsChange}
                   onClaimsPanelChange={handleClaimsPanelChange}
                   onEvidencePanelChange={handleEvidencePanelChange}
+                  canEditDocument={canEditDocument}
+                  datasetId={datasetId}
+                  documentId={documentId}
                 />
               </article>
             </ResizablePanel>
@@ -470,7 +476,7 @@ function Chunk() {
             </ResizablePanel>
           </ResizablePanelGroup>
         </CardContent>
-      </Card>
+      </PageFrame>
 
       {chunkUpdatingVisible && (
         <CreatingModal

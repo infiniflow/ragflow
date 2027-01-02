@@ -47,16 +47,19 @@ export class TurnStream {
   get phase() {
     return this.fields.phase;
   }
-  get canAdvance() {
+  get persisted() {
     return (
       this.native &&
       this.finished &&
       (this.phase === 'completed' || this.phase === 'interrupted') &&
       !this.incomplete &&
-      this.fields.queue_enabled !== false &&
       this.fields.saved === true &&
       this.fields.released === true
     );
+  }
+
+  get canAdvance() {
+    return this.persisted && this.fields.queue_enabled !== false;
   }
 
   private put(block: TurnBlock) {

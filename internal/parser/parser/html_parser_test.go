@@ -18,8 +18,11 @@ package parser
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
+
+	"ragflow/internal/parser/tableutil"
 )
 
 func TestHTMLParser_ConfigureFromSetup(t *testing.T) {
@@ -227,5 +230,13 @@ func TestHTMLParser_BodyTextAndInlineElementsFormOneItem(t *testing.T) {
 	want := []string{"Hello world, how are you?\nRun make now", "A paragraph", "tail end"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("items = %q, want %q", got, want)
+	}
+}
+
+func TestHTMLParser_OversizedTableReturnsError(t *testing.T) {
+	doc := "<html><body><table><tr>" + strings.Repeat(`<td colspan="1000">x</td>`, 1002) + "</tr></table></body></html>"
+	res := NewHTMLParser().ParseWithResult(context.Background(), "huge.html", []byte(doc))
+	if !errors.Is(res.Err, tableutil.ErrTableTooLarge) {
+		t.Fatalf("ParseWithResult error = %v, want ErrTableTooLarge", res.Err)
 	}
 }

@@ -79,6 +79,7 @@ func NewAgentServices(memoryCfg config.MemoryConfig) *AgentServices {
 	}
 	task.InitEmbedderResolver(dao.DB)
 	task.InitKnowledgeCompilerDeps(dao.DB, engine.Get(), kvrocks.Get())
+	InitializeRetrievalServices(services.MetadataService, services.MemoryService, services.ModelFactory)
 	navService := nlp.NewNavService(service.NewNavEmbedder(services.ModelFactory, ""))
 	navService.SetNavMergeLLM(service.NewNavMergeLLM(services.ModelFactory, ""))
 	navService.SetSearchChapters(common.GetEnvBool(common.EnvNavSearchChapters, true))

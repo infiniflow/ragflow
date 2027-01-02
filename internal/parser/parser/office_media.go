@@ -104,8 +104,5 @@ func officeMediaSource(data []byte) string {
 // real image MIME the cache stores. Returns "" when the bytes are not a
 // recognised image; the parser skips that source with a warning.
 func officeImageMIME(data []byte) string {
-	if mime := media.MetafileMIME(data); mime != "" {
-		return mime
-	}
-	return media.DetectImageMIME(data)
+	return media.DetectImageOrMetafileMIME(data)
 }

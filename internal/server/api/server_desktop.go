@@ -24,6 +24,8 @@ import (
 	"net"
 	"net/http"
 	_ "net/http/pprof"
+	"ragflow/internal/agentic_rag"
+	"ragflow/internal/contextapi"
 	"ragflow/internal/handler"
 	"ragflow/internal/router"
 	"ragflow/internal/service"
@@ -33,8 +35,8 @@ import (
 	"ragflow/internal/service/document"
 	"ragflow/internal/service/file"
 	"ragflow/internal/service/nlp"
+	serviceontology "ragflow/internal/service/ontology"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -125,7 +127,18 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 	// MCP server endpoint — exposes RAGFlow capabilities as MCP tools
 	// (ragflow_retrieval, ragflow_list_datasets, ragflow_list_chats) to
 	// external AI clients via JSON-RPC over HTTP.
-	mcpServerHandler := handler.NewMCPServerHandler(datasetsService, chatService)
+	ontologyABoxRetrieval := serviceontology.NewOntologyABoxRetrievalService(
+		docEngine,
+		documentDAO,
+		service.FetchChunksByIDs,
+		service.ValidateDatasetEmbeddingModels,
+		service.NewModelFactory().NewEmbeddingModel,
+	)
+	agentic_rag.SetOntologyService(serviceontology.NewOntologyAdapter(ontologyABoxRetrieval))
+	agentic_rag.SetActionService(serviceontology.NewOntologyActionAdapter(nil))
+	contextRuntime := contextapi.NewRuntime()
+	contextHandler := handler.NewContextHandler(contextRuntime)
+	mcpServerHandler := handler.NewMCPServerHandler(datasetsService, chatService, contextRuntime)
 	skillSearchHandler := handler.NewSkillSearchHandler(docEngine, documentService)
 	providerHandler := handler.NewProviderHandler(userService, modelProviderService, modelCallService)
 
@@ -171,6 +184,7 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 		langfuseHandler,
 		chatSessionHandler,
 		&handler.ConnectorHandler{},
+		contextHandler,
 		searchHandler,
 		fileHandler,
 		memoryHandler,
@@ -218,6 +232,8 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 		c.Abort()
 	}))
 
+	router.ApplyDesktopSecurityMiddleware(ginEngine)
+
 	// Setup routes
 	r.Setup(ginEngine)
 
@@ -226,8 +242,9 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 	requestCtx, cancelRequests := newRequestContext(ctx)
 	defer cancelRequests()
 
-	// Create HTTP server with timeouts to prevent slow clients from blocking shutdown
-	addr := fmt.Sprintf(":%d", apiServerConfig.HTTPPort)
+	// Desktop is a single-machine app: the API listens on loopback only, never
+	// on 0.0.0.0 where the whole LAN could reach it.
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(apiServerConfig.HTTPPort))
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           ginEngine,
@@ -248,10 +265,21 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 		IdleTimeout:  120 * time.Second,
 	}
 	apiListener, err := net.Listen("tcp", addr)
+	if err != nil && arguments.Port == nil {
+		// A daemon left running by a closed UI may still own the preferred port,
+		// or another local service may hold 9380. Unforced desktop starts fall
+		// back to an ephemeral loopback port and publish it in daemon.json.
+		fallbackAddr := "127.0.0.1:0"
+		common.Warn(fmt.Sprintf("API port %s unavailable (%v); falling back to %s", addr, err, fallbackAddr))
+		addr = fallbackAddr
+		apiListener, err = net.Listen("tcp", addr)
+	}
 	if err != nil {
 		return fmt.Errorf("listen API server on %s: %w", addr, err)
 	}
 	defer apiListener.Close()
+	bootstrap.SetDesktopBoundAPIAddr(apiListener.Addr().String())
+	srv.Addr = apiListener.Addr().String()
 
 	errorChannel := make(chan error, 2)
 
@@ -267,7 +295,9 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 
 		mcpCloser = mcpHandler
 		defer mcpHandler.Close()
-		mcpAddr := net.JoinHostPort(strings.Trim(mcpConfig.Host, "[]"), strconv.Itoa(mcpConfig.Port))
+		// MCP on desktop also binds loopback regardless of mcp.host so a local
+		// tool bridge is not exposed to the network without TLS.
+		mcpAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(mcpConfig.Port))
 		mcpListener, err = net.Listen("tcp", mcpAddr)
 		if err != nil {
 			return fmt.Errorf("listen MCP server on %s: %w", mcpAddr, err)
@@ -294,7 +324,7 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 			"    /_/ |_|/_/  |_|\\____//_/    /_/ \\____/ |__/|__/\n",
 	)
 	common.Info(fmt.Sprintf("RAGFlow Go Version: %s", common.GetRAGFlowVersion()))
-	common.Info(fmt.Sprintf("Server starting on port: %d", apiServerConfig.HTTPPort))
+	common.Info(fmt.Sprintf("Server starting on address: %s", apiListener.Addr().String()))
 
 	// Start server in a goroutine
 	go bootstrap.Serve(serverName, srv, apiListener, errorChannel)

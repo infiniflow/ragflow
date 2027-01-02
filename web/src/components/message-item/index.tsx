@@ -279,9 +279,6 @@ const MessageItem = ({
                 <div
                   className={cn(
                     isAssistant ? styles.messageText : styles.messageUserText,
-                    isAssistant &&
-                      loading &&
-                      'motion-safe:animate-chat-status-in',
                     !isAssistant &&
                       'rounded-2xl bg-bg-card px-4 py-2.5 text-left',
                     !isAssistant &&
@@ -310,6 +307,7 @@ const MessageItem = ({
               <ReferenceImageList
                 referenceChunks={reference.chunks}
                 messageContent={messageContent}
+                onOpenReference={clickDocumentButton}
               ></ReferenceImageList>
             )}
             {/* The knowledge layer's receipt travels with the answer it

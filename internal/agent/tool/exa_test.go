@@ -437,7 +437,7 @@ func TestExa_RedirectIsNotFollowed(t *testing.T) {
 		http.Redirect(w, r, "/leak", http.StatusTemporaryRedirect)
 	}))
 	t.Cleanup(srv.Close)
-	helper := newExaHTTPHelper()
+	helper := newNoRedirectHTTPHelper()
 	helper.client.Transport = rewriteHostTransport(srv.URL)
 	tool := newExaTool(helper, "exa-redirect-key", exaDefaults{})
 

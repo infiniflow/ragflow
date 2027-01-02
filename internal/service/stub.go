@@ -521,8 +521,6 @@ func authorizeChatSessionFeedback(ctx context.Context, _ string, session *entity
 	return checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChatSession, ID: session.ID}, permission.OperationUpdate)
 }
 
-func additionalBuiltinTemplates() ([]*BuiltinTemplate, error) { return nil, nil }
-
 func IngestionPipelinePreviewEnabled() bool { return false }
 
 func checkSearchUpdatePermission(ctx context.Context, searchID string) error {
@@ -530,14 +528,6 @@ func checkSearchUpdatePermission(ctx context.Context, searchID string) error {
 		Kind: permission.ResourceKindSearchApp,
 		ID:   searchID,
 	}, permission.OperationUpdate)
-}
-
-func deleteEvaluationsEE(context.Context, *gorm.DB, string, string, *DeleteUserResult) error {
-	return nil
-}
-
-func deleteFileCommitsEE(context.Context, *gorm.DB, string, []string, []string, *DeleteUserResult) error {
-	return nil
 }
 
 func ingestionMessageType(*entity.IngestionTask) string { return common.TaskTypeIngestionTask }
@@ -554,6 +544,4 @@ func lockDatasetForDocumentIngestion(context.Context, *gorm.DB, string) error { 
 
 func CheckDatasetReembedding(context.Context, *gorm.DB, string) error { return nil }
 
-func deleteUserBotExecutionAccessEE(context.Context, *gorm.DB, []string, []string, []string) error {
-	return nil
-}
+func RejectDatasetWriteDuringOwnershipTransfer(context.Context, *gorm.DB, string) error { return nil }

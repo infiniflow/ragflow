@@ -282,25 +282,30 @@ func (dao *IngestionTaskDAO) GetByDocumentID(ctx context.Context, db *gorm.DB, d
 	return tasks[0], nil
 }
 
-// GetLatestByDocumentIDs returns a map of documentID -> latest IngestionTask.
+// GetLatestByDocumentIDs returns a map of documentID -> latest IngestionTask
+// in batched queries.
 func (dao *IngestionTaskDAO) GetLatestByDocumentIDs(ctx context.Context, db *gorm.DB, documentIDs []string) (map[string]*entity.IngestionTask, error) {
-	if len(documentIDs) == 0 {
-		return map[string]*entity.IngestionTask{}, nil
-	}
-	var tasks []*entity.IngestionTask
-	err := db.WithContext(ctx).
-		Where("document_id IN ?", documentIDs).
-		Order("COALESCE(create_time, 0) DESC").
-		Order("id DESC").
-		Find(&tasks).Error
-	if err != nil {
-		return nil, err
-	}
 	result := make(map[string]*entity.IngestionTask, len(documentIDs))
-	for _, task := range tasks {
-		if _, exists := result[task.DocumentID]; !exists {
-			result[task.DocumentID] = task
+	if len(documentIDs) == 0 {
+		return result, nil
+	}
+	if err := forEachIDBatch(documentIDs, func(batch []string) error {
+		var tasks []*entity.IngestionTask
+		if err := db.WithContext(ctx).
+			Where("document_id IN ?", batch).
+			Order("COALESCE(create_time, 0) DESC").
+			Order("id DESC").
+			Find(&tasks).Error; err != nil {
+			return err
 		}
+		for _, task := range tasks {
+			if _, exists := result[task.DocumentID]; !exists {
+				result[task.DocumentID] = task
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return result, nil
 }

@@ -2399,6 +2399,7 @@ Nümunə: Virtual host üslubu`,
         enableTableCrossPage:
           'Cədvəlin səhifələr arasında davam etməsini aktivləşdir',
         keepHeaderFooter: 'Üst və alt başlıqları saxla',
+        enablePageRotate: 'Səhifəni düz çevir',
       },
       modelTypes: {
         chat: 'Söhbət',

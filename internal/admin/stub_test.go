@@ -18,5 +18,14 @@
 
 package admin
 
-// The community build has no workspace commit tables.
-func fileCommitAdminTestModels() []interface{} { return nil }
+import "testing"
+
+// The community build has no workspace commit tables, so the shared user
+// deletion test has nothing to migrate, insert or assert for them.
+func fileCommitTestModels() []interface{} { return nil }
+
+func insertFileCommitFixtures(_ *testing.T, _ func(string, ...interface{})) {}
+
+func fileCommitCleanupGone() [][2]string { return nil }
+
+func fileCommitCleanupKept() [][2]string { return nil }

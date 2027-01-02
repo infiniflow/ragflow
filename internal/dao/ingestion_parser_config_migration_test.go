@@ -17,6 +17,7 @@
 package dao
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -25,7 +26,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 	"gorm.io/gorm"
@@ -194,7 +194,8 @@ func TestMigrateParserChunkerTokenizerConfigRejectsMalformedValues(t *testing.T)
 		`{"layout_recognize":"model@instance@somark"}`,
 		`{"layout_recognize":"model@instance@opendataloader"}`,
 		`{"pages":"1-5"}`,
-		`{"pages":[[0,5]]}`,
+		`{"pages":[[0,0]]}`,
+		`{"pages":[[-0.5,5]]}`,
 		`{"pages":[[5,1]]}`,
 		`{"layout_recognize":5}`,
 		`{"delimiter":5}`,
@@ -237,7 +238,7 @@ func TestMigrateParserChunkerTokenizerConfigRejectsMalformedValues(t *testing.T)
 func TestMigrateParserChunkerTokenizerConfigLogsRetiredFields(t *testing.T) {
 	for _, parser := range []string{"general", "table"} {
 		t.Run(parser, func(t *testing.T) {
-			core, logs := observer.New(zap.WarnLevel)
+			core, logs := observer.New(zap.DebugLevel)
 			previous := common.Logger
 			common.Logger = zap.New(core)
 			t.Cleanup(func() { common.Logger = previous })
@@ -251,8 +252,8 @@ func TestMigrateParserChunkerTokenizerConfigLogsRetiredFields(t *testing.T) {
 					if len(entries) != 0 {
 						t.Errorf("migrated %s was reported as retired: %v", field, entries)
 					}
-				} else if len(entries) != 1 || entries[0].ContextMap()["table"] != "document" || entries[0].ContextMap()["row_id"] != "doc-1" {
-					t.Errorf("missing row-specific warning for %s: %v", field, entries)
+				} else if len(entries) != 1 || entries[0].Level != zap.DebugLevel || entries[0].ContextMap()["table"] != "document" || entries[0].ContextMap()["row_id"] != "doc-1" {
+					t.Errorf("missing row-specific debug log for %s: %v", field, entries)
 				}
 			}
 		})
@@ -281,19 +282,30 @@ func TestMigrateIngestionParserConfigsWrappedNumbers(t *testing.T) {
 	}
 }
 
-// TestMigrateIngestionParserConfigsBatches checks persisted settings across the
-// 256-row batch boundary in both dataset and document tables.
+// TestMigrateIngestionParserConfigsBatches checks persisted settings and SQL
+// write counts across the 256-row boundary in both tables.
 func TestMigrateIngestionParserConfigsBatches(t *testing.T) {
 	db := openIngestionMigrationDB(t)
+	statements := map[string]int{}
+	if err := db.Callback().Update().After("gorm:update").Register("test:count_parser_config_updates", func(tx *gorm.DB) {
+		statements[tx.Statement.Table]++
+	}); err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < 257; i++ {
 		for _, table := range []string{"knowledgebase", "document"} {
-			insertIngestionConfig(t, db, table, fmt.Sprintf("%032d", i), "general", python027IngestionConfig)
+			id := fmt.Sprintf("%032d", i)
+			config := fmt.Sprintf(`{"custom":%q,%s`, id, python027IngestionConfig[1:])
+			insertIngestionConfig(t, db, table, id, "general", config)
 		}
 	}
 	if err := migrateIngestionParserConfigs(t.Context(), db); err != nil {
 		t.Fatal(err)
 	}
 	for _, table := range []string{"knowledgebase", "document"} {
+		if got := statements[table]; got != 2 {
+			t.Fatalf("%s update statements = %d, want 2", table, got)
+		}
 		var rows []ingestionConfigMigrationRow
 		if err := db.Table(table).Find(&rows).Error; err != nil {
 			t.Fatal(err)
@@ -303,6 +315,9 @@ func TestMigrateIngestionParserConfigsBatches(t *testing.T) {
 		}
 		for _, row := range rows {
 			config := decodeIngestionConfig(t, *row.ParserConfig)
+			if config["custom"] != row.ID {
+				t.Fatalf("%s.%s: got another row's config: %v", table, row.ID, config)
+			}
 			extractor, _ := config[ingestionTargets["general"].extractorNode].(map[string]any)
 			keywords, _ := extractor["keywords"].(map[string]any)
 			if keywords["top_n"] != float64(8) {
@@ -338,6 +353,38 @@ func TestMigrateIngestionParserConfigsBatches(t *testing.T) {
 	}
 }
 
+func TestMigrateIngestionParserConfigsCacheRespectsPipeline(t *testing.T) {
+	db := openIngestionMigrationDB(t)
+	previous := common.Logger
+	common.Logger = zap.NewNop()
+	t.Cleanup(func() { common.Logger = previous })
+	const raw = `{"chunk_token_num":128}`
+	for _, row := range []struct {
+		id, parserID string
+	}{
+		{"a-general", "general"}, {"b-general", "general"},
+		{"c-book", "book"}, {"d-custom", "general"},
+	} {
+		insertIngestionConfig(t, db, "document", row.id, row.parserID, raw)
+	}
+	if err := db.Table("document").Where("id = ?", "d-custom").Update("pipeline_id", "custom-pipeline").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateIngestionParserConfigs(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{
+		"a-general": `{"GeneralChunker:SixApplesFall":{"chunk_token_size":128}}`,
+		"b-general": `{"GeneralChunker:SixApplesFall":{"chunk_token_size":128}}`,
+		"c-book":    `{"TitleChunker:GrumpyGarlicsBake":{"chunk_token_cap":128}}`,
+		"d-custom":  raw,
+	} {
+		if got := readLegacyParserConfig(t, db, "document", id); !reflect.DeepEqual(got, decodeIngestionConfig(t, want)) {
+			t.Fatalf("document %s: got %v, want %s", id, got, want)
+		}
+	}
+}
+
 func TestMigrateIngestionParserConfigsMistralOCR(t *testing.T) {
 	db := openIngestionMigrationDB(t)
 	selectors := map[string]string{
@@ -369,44 +416,103 @@ func TestMigrateIngestionParserConfigsMistralOCR(t *testing.T) {
 	}
 }
 
-// TestMigrateIngestionParserConfigsRejectsInvalidRows keeps failed batches and
-// their version unchanged when a supported setting cannot be converted.
-func TestMigrateIngestionParserConfigsRejectsInvalidRows(t *testing.T) {
-	for _, raw := range []string{
-		`{"pages":[[9,2]]}`,
-		`{"mineru_formula_enable":"false"}`,
-		`{"mineru_table_enable":0}`,
-		`not-json`,
-		`{"auto_keywords":"8","auto_questions":2}`,
-		`{"enable_metadata":true,"metadata":[{"name":"author"}]}`,
-		`{"enable_metadata":true,"metadata":{"type":"object","required":["author"],"properties":{"author":{"type":"object","properties":{"name":{"type":"string"}}}}}}`,
+func TestMigrateIngestionParserConfigsClampsPageRangeStarts(t *testing.T) {
+	for _, migration := range []struct {
+		name string
+		run  func(context.Context, *gorm.DB) error
+	}{
+		{"flat keys", migrateIngestionParserConfigs},
+		{"legacy normalization", migrateIngestionLegacyConfigs},
 	} {
-		t.Run(raw, func(t *testing.T) {
+		t.Run(migration.name, func(t *testing.T) {
 			db := openIngestionMigrationDB(t)
-			insertIngestionConfig(t, db, "knowledgebase", "a", "general", python027IngestionConfig)
-			insertIngestionConfig(t, db, "knowledgebase", "b", "general", raw)
-			if err := migrateIngestionParserConfigs(t.Context(), db); err == nil {
-				t.Fatal("invalid input was marked as migrated")
-			}
-			var rows []ingestionConfigMigrationRow
-			if err := db.Table("knowledgebase").Order("id").Find(&rows).Error; err != nil {
+			insertIngestionConfig(t, db, "knowledgebase", "zero", "general", `{"pages":[[0,1000000]]}`)
+			insertIngestionConfig(t, db, "document", "negative", "general", `{"pages":[[-2,3],[5,8]]}`)
+			if err := migration.run(t.Context(), db); err != nil {
 				t.Fatal(err)
 			}
-			if *rows[0].ParserConfig != python027IngestionConfig || *rows[1].ParserConfig != raw {
-				t.Fatal("failed batch modified source configs")
+			for _, tc := range []struct {
+				table string
+				id    string
+				pages string
+			}{
+				{"knowledgebase", "zero", `[[1,1000000]]`},
+				{"document", "negative", `[[1,3],[5,8]]`},
+			} {
+				got := readLegacyParserConfig(t, db, tc.table, tc.id)
+				want := decodeIngestionConfig(t, fmt.Sprintf(`{"Parser:HipSignsRhyme":{"pdf":{"pages":%s}}}`, tc.pages))
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("%s.%s config = %v; want %v", tc.table, tc.id, got, want)
+				}
 			}
-			if databaseVersion(t, db) != "" {
-				t.Fatal("failed migration advanced version")
+		})
+	}
+}
+
+func TestMigrateIngestionParserConfigsSkipsInvalidRows(t *testing.T) {
+	for _, tc := range []struct {
+		raw    string
+		reason string
+	}{
+		{`{"pages":[[0,0]],"auto_keywords":8}`, "invalid page range [1,0]"},
+		{`{"pages":[[9,2]]}`, "invalid page range [9,2]"},
+		{`{"mineru_formula_enable":"false"}`, "mineru_formula_enable"},
+		{`{"mineru_table_enable":0}`, "mineru_table_enable"},
+		{`not-json`, "invalid parser_config JSON object"},
+		{`{"auto_keywords":"8","auto_questions":2}`, "auto_keywords"},
+		{`{"enable_metadata":true,"metadata":[{"name":"author"}]}`, "metadata"},
+		{`{"enable_metadata":true,"metadata":{"type":"object","required":["author"],"properties":{"author":{"type":"object","properties":{"name":{"type":"string"}}}}}}`, "metadata"},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			db := openIngestionMigrationDB(t)
+			core, logs := observer.New(zap.DebugLevel)
+			previous := common.Logger
+			common.Logger = zap.New(core)
+			t.Cleanup(func() { common.Logger = previous })
+
+			const valid = `{"pages":[[2,3]]}`
+			insertIngestionConfig(t, db, "knowledgebase", "a", "general", valid)
+			insertIngestionConfig(t, db, "knowledgebase", "b", "general", tc.raw)
+			insertIngestionConfig(t, db, "knowledgebase", "c", "general", valid)
+			insertIngestionConfig(t, db, "document", "d", "general", valid)
+			if err := migrateIngestionParserConfigs(t.Context(), db); err != nil {
+				t.Fatal(err)
+			}
+			const migrated = `{"Parser:HipSignsRhyme":{"pdf":{"pages":[[2,3]]}}}`
+			for _, want := range []struct {
+				table string
+				id    string
+				raw   string
+			}{
+				{"knowledgebase", "a", migrated},
+				{"knowledgebase", "b", tc.raw},
+				{"knowledgebase", "c", migrated},
+				{"document", "d", migrated},
+			} {
+				var row ingestionConfigMigrationRow
+				if err := db.Table(want.table).Where("id = ?", want.id).Take(&row).Error; err != nil {
+					t.Fatal(err)
+				}
+				if row.ParserConfig == nil || *row.ParserConfig != want.raw {
+					t.Errorf("%s.%s: expected parser_config %s", want.table, want.id, want.raw)
+				}
+			}
+			entries := logs.FilterField(zap.String("table", "knowledgebase")).FilterField(zap.String("row_id", "b")).All()
+			if len(entries) != 1 || entries[0].Level != zap.DebugLevel || !strings.Contains(fmt.Sprint(entries[0].ContextMap()["error"]), tc.reason) {
+				t.Errorf("expected a debug log for knowledgebase.b containing %q, got %v", tc.reason, entries)
+			}
+			if got := databaseVersion(t, db); got != ingestionParserConfigTargetVersion {
+				t.Errorf("version = %q; want %q", got, ingestionParserConfigTargetVersion)
 			}
 		})
 	}
 }
 
 // TestMigrateIngestionParserConfigsRetiresMalformedMinerUControlsWithoutPDF
-// exercises real batch commit and row-specific retirement warnings. Values that
+// exercises real batch commit and row-specific retirement logs. Values that
 // have no PDF consumer must not prevent an otherwise valid database upgrade.
 func TestMigrateIngestionParserConfigsRetiresMalformedMinerUControlsWithoutPDF(t *testing.T) {
-	core, logs := observer.New(zap.WarnLevel)
+	core, logs := observer.New(zap.DebugLevel)
 	previous := common.Logger
 	common.Logger = zap.New(core)
 	t.Cleanup(func() { common.Logger = previous })
@@ -445,8 +551,8 @@ func TestMigrateIngestionParserConfigsRetiresMalformedMinerUControlsWithoutPDF(t
 				entries := logs.FilterField(zap.String("field", field)).
 					FilterField(zap.String("table", table)).
 					FilterField(zap.String("row_id", row.ID)).All()
-				if len(entries) != 1 {
-					t.Errorf("%s.%s: expected one retirement warning for %s, got %d", table, row.ID, field, len(entries))
+				if len(entries) != 1 || entries[0].Level != zap.DebugLevel {
+					t.Errorf("%s.%s: expected one retirement debug log for %s, got %v", table, row.ID, field, entries)
 				}
 			}
 		}
@@ -457,8 +563,8 @@ func TestMigrateIngestionParserConfigsRetiresMalformedMinerUControlsWithoutPDF(t
 	if err := migrateIngestionParserConfigs(t.Context(), db); err != nil {
 		t.Fatalf("second migration failed: %v", err)
 	}
-	if got, want := logs.Len(), len(parsers)*2*2; got != want {
-		t.Fatalf("retirement logs=%d; want %d without repeat warnings", got, want)
+	if got, want := logs.FilterMessage("Ingestion parser config: dropping setting with no Go consumer").Len(), len(parsers)*2*2; got != want {
+		t.Fatalf("retirement logs=%d; want %d without repeat logs", got, want)
 	}
 }
 
@@ -514,15 +620,7 @@ const python027IngestionConfig = `{"auto_keywords":8,"layout_recognize":"plain t
 
 func openIngestionMigrationDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = sqlDB.Close() })
+	db := testutil.OpenTestSQLite(t)
 	if err := db.AutoMigrate(
 		&entity.Knowledgebase{},
 		&entity.Document{},
@@ -639,17 +737,29 @@ func TestMigrateExtractorConfig(t *testing.T) {
 
 func ptrString(value string) *string { return &value }
 
-// The cleanup step runs only after the component conversion succeeds, and both
-// record the same version marker.
-func TestMigrateIngestionParserConfigsSharesCleanupVersion(t *testing.T) {
-	if ingestionParserConfigTargetVersion != knowledgebaseParserConfigTargetVersion {
-		t.Fatalf("ingestion version %s does not match cleanup version %s",
-			ingestionParserConfigTargetVersion, knowledgebaseParserConfigTargetVersion)
-	}
+func TestMigrateIngestionParserConfigsCombinesDatasetCleanupAndConversion(t *testing.T) {
 	db := openIngestionMigrationDB(t)
 	insertIngestionConfig(t, db, "knowledgebase", "kb", "general", `{"raptor":{},"auto_keywords":8}`)
+	reads, updates := 0, 0
+	if err := db.Callback().Query().After("gorm:query").Register("test:count_dataset_reads", func(tx *gorm.DB) {
+		if tx.Statement.Table == "knowledgebase" {
+			reads += int(tx.RowsAffected)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Callback().Update().After("gorm:update").Register("test:count_dataset_updates", func(tx *gorm.DB) {
+		if tx.Statement.Table == "knowledgebase" {
+			updates += int(tx.RowsAffected)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := migrateIngestionParserConfigs(t.Context(), db); err != nil {
 		t.Fatal(err)
+	}
+	if reads != 1 || updates != 1 {
+		t.Fatalf("knowledgebase migration read %d rows and updated %d rows, want one read and one update", reads, updates)
 	}
 	var row ingestionConfigMigrationRow
 	if err := db.Table("knowledgebase").Where("id = ?", "kb").Take(&row).Error; err != nil {
@@ -664,15 +774,39 @@ func TestMigrateIngestionParserConfigsSharesCleanupVersion(t *testing.T) {
 	}
 }
 
+func TestMigrateIngestionParserConfigsCleansDatasetAfterConversionError(t *testing.T) {
+	db := openIngestionMigrationDB(t)
+	const raw = `{"raptor":{},"pages":[[9,2]],"auto_keywords":8}`
+	insertIngestionConfig(t, db, "knowledgebase", "kb", "general", raw)
+	insertIngestionConfig(t, db, "document", "doc", "general", raw)
+	if err := migrateIngestionParserConfigs(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	dataset := readLegacyParserConfig(t, db, "knowledgebase", "kb")
+	if want := decodeIngestionConfig(t, `{"pages":[[9,2]],"auto_keywords":8}`); !reflect.DeepEqual(dataset, want) {
+		t.Fatalf("dataset config = %v, want %v", dataset, want)
+	}
+	document := readLegacyParserConfig(t, db, "document", "doc")
+	if want := decodeIngestionConfig(t, raw); !reflect.DeepEqual(document, want) {
+		t.Fatalf("document config = %v, want %v", document, want)
+	}
+}
+
 func TestMigrateIngestionParserConfigsUpdateError(t *testing.T) {
 	for _, table := range []string{"knowledgebase", "document"} {
 		t.Run(table, func(t *testing.T) {
 			db := openIngestionMigrationDB(t)
-			for _, id := range []string{"row-a", "row-b"} {
-				insertIngestionConfig(t, db, table, id, "general", python027IngestionConfig)
+			largeConfig := fmt.Sprintf(`{"custom":%q,%s`, strings.Repeat("x", ingestionConfigUpdateBatchBytes), python027IngestionConfig[1:])
+			original := map[string]string{
+				"row-a": largeConfig,
+				"row-b": python027IngestionConfig,
+				"row-c": python027IngestionConfig,
+			}
+			for id, config := range original {
+				insertIngestionConfig(t, db, table, id, "general", config)
 			}
 			trigger := fmt.Sprintf(`CREATE TRIGGER reject_parser_config_update
-				BEFORE UPDATE OF parser_config ON %s WHEN OLD.id = 'row-b'
+				BEFORE UPDATE OF parser_config ON %s WHEN OLD.id = 'row-c'
 				BEGIN SELECT RAISE(FAIL, 'forced parser config update failure'); END`, table)
 			if err := db.Exec(trigger).Error; err != nil {
 				t.Fatal(err)
@@ -681,7 +815,7 @@ func TestMigrateIngestionParserConfigsUpdateError(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected update failure")
 			}
-			for _, detail := range []string{table, "row-b", "forced parser config update failure"} {
+			for _, detail := range []string{table, "rows row-b through row-c", "forced parser config update failure"} {
 				if !strings.Contains(err.Error(), detail) {
 					t.Errorf("error %q does not identify %q", err, detail)
 				}
@@ -691,7 +825,7 @@ func TestMigrateIngestionParserConfigsUpdateError(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, row := range rows {
-				if *row.ParserConfig != python027IngestionConfig {
+				if *row.ParserConfig != original[row.ID] {
 					t.Fatalf("failed batch changed row %s", row.ID)
 				}
 			}

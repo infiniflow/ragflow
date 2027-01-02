@@ -39,6 +39,7 @@ import (
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // This file backfills the tenant model tables (tenant_model_provider,
@@ -302,9 +303,9 @@ func migrateTenantModelProviders(ctx context.Context, db *gorm.DB) error {
 	now := time.Now()
 	if err := scoped.Transaction(func(tx *gorm.DB) error {
 		for _, row := range rows {
-			if err := tx.Exec(
-				"INSERT INTO tenant_model_provider (id, provider_name, tenant_id, create_time, create_date, update_time, update_date) VALUES (?, ?, ?, ?, ?, ?, ?)",
-				modelMigrationNewID(), row.Factory, row.TenantID, nowMs, now, nowMs, now,
+			id := modelMigrationNewID()
+			if err := tx.Exec("INSERT INTO tenant_model_provider (id, provider_name, tenant_id, create_time, create_date, update_time, update_date) VALUES (?, ?, ?, ?, ?, ?, ?)",
+				id, row.Factory, row.TenantID, nowMs, now, nowMs, now,
 			).Error; err != nil {
 				return err
 			}
@@ -373,9 +374,9 @@ func migrateTenantModelInstances(ctx context.Context, db *gorm.DB) error {
 	now := time.Now()
 	if err := scoped.Transaction(func(tx *gorm.DB) error {
 		for _, row := range rows {
-			if err := tx.Exec(
-				"INSERT INTO tenant_model_instance (id, instance_name, provider_id, api_key, status, extra, create_time, create_date, update_time, update_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-				modelMigrationNewID(), modelMigrationInstanceName, row.ProviderID, row.APIKey.String,
+			id := modelMigrationNewID()
+			if err := tx.Exec("INSERT INTO tenant_model_instance (id, instance_name, provider_id, api_key, status, extra, create_time, create_date, update_time, update_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+				id, modelMigrationInstanceName, row.ProviderID, row.APIKey.String,
 				modelStatusValue(row.Status.String), "{}", nowMs, now, nowMs, now,
 			).Error; err != nil {
 				return err
@@ -558,9 +559,9 @@ func migrateTenantModels(ctx context.Context, db *gorm.DB) error {
 			if group.status != "active" {
 				continue
 			}
-			if err := tx.Exec(
-				"INSERT INTO tenant_model (id, model_name, provider_id, instance_id, model_type, status, extra, create_time, create_date, update_time, update_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-				modelMigrationNewID(), group.modelName, group.providerID, group.instanceID,
+			id := modelMigrationNewID()
+			if err := tx.Exec("INSERT INTO tenant_model (id, model_name, provider_id, instance_id, model_type, status, extra, create_time, create_date, update_time, update_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+				id, group.modelName, group.providerID, group.instanceID,
 				group.modelType, "active", group.extra, nowMs, now, nowMs, now,
 			).Error; err != nil {
 				return err
@@ -777,7 +778,7 @@ func seedAndMergeTenantModels(ctx context.Context, db *gorm.DB) error {
 							if extra == "" {
 								extra = buildFactoryModelExtra(llm)
 							}
-							status := statusByName[llm.LLMName]
+							status := statusByName[tenantModelStatusKey{providerID, llm.LLMName}]
 							if status == "" {
 								status = "active"
 							}
@@ -1033,18 +1034,24 @@ func loadTenantModelExtraMap(db *gorm.DB) (map[string]string, error) {
 	return result, nil
 }
 
-func loadTenantModelStatusMap(db *gorm.DB) (map[string]string, error) {
+type tenantModelStatusKey struct {
+	providerID string
+	modelName  string
+}
+
+func loadTenantModelStatusMap(db *gorm.DB) (map[tenantModelStatusKey]string, error) {
 	var rows []struct {
-		ModelName string `gorm:"column:model_name"`
-		Status    string `gorm:"column:status"`
+		ProviderID string `gorm:"column:provider_id"`
+		ModelName  string `gorm:"column:model_name"`
+		Status     string `gorm:"column:status"`
 	}
-	if err := db.Raw("SELECT model_name, status FROM tenant_model WHERE status IS NOT NULL AND status != 'unsupported'").Scan(&rows).Error; err != nil {
+	if err := db.Raw("SELECT provider_id, model_name, status FROM tenant_model WHERE status IS NOT NULL AND status != 'unsupported'").Scan(&rows).Error; err != nil {
 		return nil, err
 	}
-	result := make(map[string]string, len(rows))
+	result := make(map[tenantModelStatusKey]string, len(rows))
 	for _, row := range rows {
-		if row.ModelName != "" && row.Status != "" {
-			result[row.ModelName] = row.Status
+		if row.ProviderID != "" && row.ModelName != "" && row.Status != "" {
+			result[tenantModelStatusKey{row.ProviderID, row.ModelName}] = row.Status
 		}
 	}
 	return result, nil
@@ -1380,6 +1387,7 @@ func populateTenantModelIDColumns(ctx context.Context, db *gorm.DB) error {
 		if !scoped.Migrator().HasTable(table) {
 			continue
 		}
+		var fields []tenantModelIDField
 		for _, field := range tenantModelIDFields[table] {
 			tenantColumnExists, err := columnExists(ctx, scoped, table, field.tenantIDColumn)
 			if err != nil {
@@ -1392,12 +1400,16 @@ func populateTenantModelIDColumns(ctx context.Context, db *gorm.DB) error {
 			if !tenantColumnExists || !legacyColumnExists {
 				continue
 			}
-			updated, err := populateTenantModelIDColumn(ctx, scoped, table, field, lookup)
-			if err != nil {
-				return err
-			}
-			total += updated
+			fields = append(fields, field)
 		}
+		if len(fields) == 0 {
+			continue
+		}
+		updated, err := populateTenantModelIDTable(scoped, table, fields, lookup)
+		if err != nil {
+			return err
+		}
+		total += updated
 	}
 
 	if total > 0 {
@@ -1412,7 +1424,7 @@ func sortedTenantModelIDTables() []string {
 
 func ensureTenantModelIDColumn(ctx context.Context, db *gorm.DB, table, column string) error {
 	common.Info("Adding tenant model id column", zap.String("table", table), zap.String("column", column))
-	statement := fmt.Sprintf("ALTER TABLE `%s` ADD COLUMN `%s` VARCHAR(32) NULL", table, column)
+	statement := fmt.Sprintf("ALTER TABLE `%s` ADD COLUMN `%s` VARCHAR(%d) NULL", table, column, common.GroupModelRefWidth)
 	return db.Exec(statement).Error
 }
 
@@ -1428,7 +1440,7 @@ func buildTenantModelLookup(ctx context.Context, db *gorm.DB) (map[tenantModelLo
 		InstanceName string `gorm:"column:instance_name"`
 		Active       bool   `gorm:"column:active"`
 	}
-	if err := db.Raw(`
+	if err := db.WithContext(ctx).Raw(`
 		SELECT tm.id AS id, tm.model_name AS model_name, tm.model_type AS model_type,
 		       tmp.tenant_id AS tenant_id, tmp.provider_name AS provider_name, tmi.instance_name AS instance_name,
 		       (tm.status = 'active' AND tmi.status = 'active') AS active
@@ -1454,50 +1466,204 @@ func buildTenantModelLookup(ctx context.Context, db *gorm.DB) (map[tenantModelLo
 	return lookup, nil
 }
 
-func populateTenantModelIDColumn(ctx context.Context, db *gorm.DB, table string, field tenantModelIDField, lookup map[tenantModelLookupKey]string) (int, error) {
-	tenantIDExpr := "tenant_id"
-	if table == "tenant" {
-		// The tenant table's primary key is the tenant id itself.
-		tenantIDExpr = "id"
-	}
-	query := fmt.Sprintf(
-		"SELECT id AS id, %s AS tenant_id, `%s` AS model_name FROM `%s` WHERE (`%s` IS NULL OR `%s` = '' OR LENGTH(`%s`) <> 32) AND `%s` IS NOT NULL AND `%s` != ''",
-		tenantIDExpr, field.legacyColumn, table,
-		field.tenantIDColumn, field.tenantIDColumn, field.tenantIDColumn,
-		field.legacyColumn, field.legacyColumn,
-	)
-
-	var rows []struct {
-		ID        string `gorm:"column:id"`
-		TenantID  string `gorm:"column:tenant_id"`
-		ModelName string `gorm:"column:model_name"`
-	}
-	if err := db.Raw(query).Scan(&rows).Error; err != nil {
-		return 0, err
-	}
-	if len(rows) == 0 {
-		return 0, nil
+// Read and resolve all model columns for a row together, then write the row
+// once. MySQL stages a bounded page on the same connection as the joined update.
+func populateTenantModelIDTable(db *gorm.DB, table string, fields []tenantModelIDField, lookup map[tenantModelLookupKey]string) (int, error) {
+	if db.Dialector.Name() != "mysql" {
+		return populateTenantModelIDPages(db, table, fields, lookup, "", "")
 	}
 
-	updateStatement := fmt.Sprintf("UPDATE `%s` SET `%s` = ? WHERE id = ?", table, field.tenantIDColumn)
-	updated := 0
-	if err := db.Transaction(func(tx *gorm.DB) error {
-		for _, row := range rows {
-			tenantID := row.TenantID
-			if table == "tenant" {
-				tenantID = row.ID
-			}
-			resolved := resolveTenantModelID(lookup, tenantID, row.ModelName, field.modelType)
-			if err := tx.Exec(updateStatement, resolved, row.ID).Error; err != nil {
-				return err
-			}
-			updated++
+	// These resource tables also need their new owner column populated.
+	// Folding that backfill into the model-ID write avoids logging the same
+	// large resource row a second time.
+	var ownerExpr string
+	migrator := db.Migrator()
+	for _, resource := range resourceUserIDColumns {
+		if resource.table != table || !resource.hasSourceColumns(migrator) {
+			continue
 		}
-		return nil
-	}); err != nil {
-		return 0, err
+		if err := resource.ensureUserIDColumn(migrator); err != nil {
+			return 0, err
+		}
+		ownerExpr = resource.ownerExpression()
+		break
 	}
-	return updated, nil
+
+	const staging = "ragflow_model_id_migration"
+	var updated int
+	err := db.Connection(func(conn *gorm.DB) (err error) {
+		if err = conn.Exec("DROP TEMPORARY TABLE IF EXISTS " + staging).Error; err != nil {
+			return err
+		}
+		columns := []string{"id"}
+		for _, field := range fields {
+			columns = append(columns, field.tenantIDColumn)
+		}
+		if ownerExpr != "" {
+			columns = append(columns, "user_id")
+		}
+		if err = conn.Exec("CREATE TEMPORARY TABLE " + staging + " (PRIMARY KEY (id)) AS SELECT " +
+			strings.Join(columns, ", ") + " FROM " + table + " WHERE 1 = 0").Error; err != nil {
+			return err
+		}
+		defer func() {
+			dropErr := conn.Exec("DROP TEMPORARY TABLE " + staging).Error
+			if err == nil {
+				err = dropErr
+			}
+		}()
+		updated, err = populateTenantModelIDPages(conn, table, fields, lookup, staging, ownerExpr)
+		return err
+	})
+	return updated, err
+}
+
+func populateTenantModelIDPages(db *gorm.DB, table string, fields []tenantModelIDField, lookup map[tenantModelLookupKey]string, staging, ownerExpr string) (int, error) {
+	tenantIDColumn := "tenant_id"
+	if table == "tenant" {
+		tenantIDColumn = "id"
+	}
+	columns := []string{"id", tenantIDColumn}
+	conditions := make([]string, 0, len(fields))
+	var assignments []string
+	for _, field := range fields {
+		condition := fmt.Sprintf("(%s IS NULL OR %s = '' OR LENGTH(%s) <> 32) AND %s IS NOT NULL AND %s <> ''",
+			field.tenantIDColumn, field.tenantIDColumn, field.tenantIDColumn, field.legacyColumn, field.legacyColumn)
+		conditions = append(conditions, "("+condition+")")
+		columns = append(columns, field.tenantIDColumn, "CASE WHEN "+condition+" THEN "+field.legacyColumn+" ELSE NULL END")
+		assignments = append(assignments, "target."+field.tenantIDColumn+" = staged."+field.tenantIDColumn)
+	}
+
+	if ownerExpr != "" {
+		condition := missingResourceUserID(ownerExpr)
+		conditions = append(conditions, "("+condition+")")
+		columns = append(columns, "user_id", "CASE WHEN "+condition+" THEN "+ownerExpr+" ELSE NULL END")
+		assignments = append(assignments, "target.user_id = staged.user_id")
+	}
+
+	const batchSize = 256
+	limit := batchSize
+	if staging != "" {
+		limit = 2000
+	}
+	query := "SELECT " + strings.Join(columns, ", ") + " FROM " + table + " WHERE (" + strings.Join(conditions, " OR ") + ")"
+	lastID := ""
+	updated := 0
+	for {
+		pageQuery := query
+		var args []any
+		if lastID != "" {
+			pageQuery += " AND id > ?"
+			args = append(args, lastID)
+		}
+		pageQuery += " ORDER BY id LIMIT ?"
+		args = append(args, limit)
+		rows, err := db.Raw(pageQuery, args...).Rows()
+		if err != nil {
+			return updated, err
+		}
+		var changes []map[string]any
+		read := 0
+		for rows.Next() {
+			var id string
+			var tenantID sql.NullString
+			current := make([]sql.NullString, len(fields))
+			legacy := make([]sql.NullString, len(fields))
+			dest := []any{&id, &tenantID}
+			for i := range fields {
+				dest = append(dest, &current[i], &legacy[i])
+			}
+			var owner, newOwner sql.NullString
+			if ownerExpr != "" {
+				dest = append(dest, &owner, &newOwner)
+			}
+			if err := rows.Scan(dest...); err != nil {
+				rows.Close()
+				return updated, err
+			}
+			read++
+			lastID = id
+			values := map[string]any{"id": id}
+			changed := false
+			for i, field := range fields {
+				var value any
+				if current[i].Valid {
+					value = current[i].String
+				}
+				if legacy[i].Valid {
+					resolved := resolveTenantModelID(lookup, tenantID.String, legacy[i].String, field.modelType)
+					if !current[i].Valid || resolved != current[i].String {
+						changed = true
+						value = resolved
+					}
+				}
+				values[field.tenantIDColumn] = value
+			}
+			if ownerExpr != "" {
+				if owner.Valid {
+					values["user_id"] = owner.String
+				} else {
+					values["user_id"] = nil
+				}
+				if newOwner.Valid {
+					changed = true
+					values["user_id"] = newOwner.String
+				}
+			}
+			if changed {
+				changes = append(changes, values)
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return updated, err
+		}
+		if len(changes) > 0 {
+			if err := db.Transaction(func(tx *gorm.DB) error {
+				var result *gorm.DB
+				if staging != "" {
+					if err := tx.Exec("DELETE FROM " + staging).Error; err != nil {
+						return err
+					}
+					if err := tx.Table(staging).Create(&changes).Error; err != nil {
+						return err
+					}
+					result = tx.Exec("UPDATE " + table + " AS target JOIN " + staging +
+						" AS staged ON target.id = staged.id SET " + strings.Join(assignments, ", "))
+				} else {
+					ids := make([]string, 0, len(changes))
+					values := make(map[string]any, len(fields))
+					for _, change := range changes {
+						ids = append(ids, change["id"].(string))
+					}
+					for _, field := range fields {
+						var expression strings.Builder
+						expression.WriteString("CASE id")
+						var params []any
+						for _, change := range changes {
+							expression.WriteString(" WHEN ? THEN ?")
+							params = append(params, change["id"], change[field.tenantIDColumn])
+						}
+						expression.WriteString(" ELSE ? END")
+						params = append(params, clause.Column{Name: field.tenantIDColumn})
+						values[field.tenantIDColumn] = gorm.Expr(expression.String(), params...)
+					}
+					result = tx.Table(table).Where("id IN ?", ids).UpdateColumns(values)
+				}
+				if result.Error != nil {
+					return fmt.Errorf("update %s model IDs: %w", table, result.Error)
+				}
+				updated += int(result.RowsAffected)
+				return nil
+			}); err != nil {
+				return updated, err
+			}
+		}
+		if read < limit {
+			return updated, nil
+		}
+	}
 }
 
 func resolveTenantModelID(lookup map[tenantModelLookupKey]string, tenantID, modelName, modelType string) string {

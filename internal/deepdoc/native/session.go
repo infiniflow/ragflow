@@ -217,6 +217,15 @@ func sharedWeights(modelPath, inName string, inShape []int64, outName string) (*
 	return ws, nil
 }
 
+// InferenceSession is the lifetime-owned session handle handed to the
+// Run*WithSession entry points. Both pooled session types satisfy it; the
+// caller owns Destroy and checks IsPoisoned after a failed Run.
+type InferenceSession interface {
+	Run(ctx context.Context, in ModelInput) ([]float32, error)
+	Destroy()
+	IsPoisoned() bool
+}
+
 // NewSession opens modelPath. inShape is used only as a hint for the one-time
 // shared-weight extraction; the real input shape is supplied per Run via
 // ModelInput. Output tensors are allocated per Run (their shape is
@@ -401,7 +410,7 @@ func (s *session) Destroy() {
 	}
 }
 
-func (s *session) isPoisoned() bool { return s.poisoned }
+func (s *session) IsPoisoned() bool { return s.poisoned }
 
 // markPoisoned records that a Run was force-terminated; a poisoned session is
 // not safe to reuse, so the pool Destroys it on release.

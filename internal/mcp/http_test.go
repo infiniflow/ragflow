@@ -93,7 +93,7 @@ func TestSDKTransportsAndTools(t *testing.T) {
 					return "", fmt.Errorf("denied")
 				}
 				return key, nil
-			}, factory, Options{true, true, mode == "json"})
+			}, factory, nil, Options{true, true, mode == "json"})
 			hs := httptest.NewServer(h)
 			defer hs.Close()
 			defer h.Close()
@@ -255,7 +255,7 @@ func TestConcurrentTenantsAndSSEOwnership(t *testing.T) {
 		}, func(context.Context, int, int, string, bool) ([]map[string]any, int64, error) {
 			return nil, 0, nil
 		}, nil)
-	}, Options{true, true, true})
+	}, nil, Options{true, true, true})
 	hs := httptest.NewServer(h)
 	defer hs.Close()
 	defer h.Close()
@@ -344,7 +344,7 @@ func TestProtocolErrorsAndCancellation(t *testing.T) {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		})
-	}, Options{true, true, true})
+	}, nil, Options{true, true, true})
 	hs := httptest.NewServer(h)
 	defer hs.Close()
 	defer h.Close()
@@ -409,7 +409,7 @@ func TestTransportsRejectLoopbackDNSRebinding(t *testing.T) {
 		} {
 			t.Run(path+tc.local+tc.host, func(t *testing.T) {
 				called := false
-				h := NewHandler(func(context.Context, string) (string, error) { called = true; return "", fmt.Errorf("no credentials") }, nil, Options{true, true, true})
+				h := NewHandler(func(context.Context, string) (string, error) { called = true; return "", fmt.Errorf("no credentials") }, nil, nil, Options{true, true, true})
 				defer h.Close()
 				r := httptest.NewRequest(http.MethodGet, "http://"+tc.host+path, nil)
 				r.Header.Set("Origin", "http://"+tc.host)
@@ -429,7 +429,7 @@ func TestTransportsRejectLoopbackDNSRebinding(t *testing.T) {
 }
 
 func BenchmarkMCPLoopbackRequest(b *testing.B) {
-	h := NewHandler(func(context.Context, string) (string, error) { return "user", nil }, nil, Options{true, true, true})
+	h := NewHandler(func(context.Context, string) (string, error) { return "user", nil }, nil, nil, Options{true, true, true})
 	defer h.Close()
 	r := httptest.NewRequest(http.MethodGet, "http://localhost/unknown", nil)
 	r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 9382}))
