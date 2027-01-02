@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -645,5 +646,51 @@ func TestBigQueryConnectorReadsRowsThroughClient(t *testing.T) {
 	}
 	if len(slim.Documents) != 2 || slim.Documents[0].SourceID != want[0].id || slim.Documents[1].SourceID != want[1].id {
 		t.Fatalf("slim documents = %+v", slim.Documents)
+	}
+}
+
+func TestBigQueryConnectorRendersNumbersAsDecimals(t *testing.T) {
+	connector := newFakeBigQueryConnector(t, map[string]any{
+		"project_id":       "my-proj",
+		"dataset_id":       "ds",
+		"table_id":         "tbl",
+		"content_columns":  "price,quantity,order",
+		"metadata_columns": "price,quantity",
+		"id_column":        "id",
+		"credentials": map[string]any{
+			"service_account_json": `{"type":"service_account","project_id":"my-proj"}`,
+		},
+	}, &fakeBigQueryClient{})
+	price := big.NewRat(123, 4)
+	smallest, ok := new(big.Rat).SetString("-0.00000000000000000000000000000000000001")
+	if !ok {
+		t.Fatal("invalid BIGNUMERIC literal")
+	}
+
+	for _, id := range []gcpbigquery.Value{float64(1234567), big.NewRat(1234567, 1)} {
+		doc, ok := connector.rowToSourceDocument(plainBigQueryRow(map[string]gcpbigquery.Value{
+			"id":       id,
+			"price":    price,
+			"quantity": float64(2500000),
+			"order": map[string]gcpbigquery.Value{
+				"amounts": []gcpbigquery.Value{price, smallest},
+			},
+		}), nil)
+		if !ok {
+			t.Fatal("row was not converted to a document")
+		}
+		if want := "bigquery:my-proj:ds.tbl:1234567"; doc.SourceID != want {
+			t.Errorf("SourceID = %q, want %q", doc.SourceID, want)
+		}
+		if doc.SemanticIdentifier != "30.75" {
+			t.Errorf("SemanticIdentifier = %q, want %q", doc.SemanticIdentifier, "30.75")
+		}
+		if doc.Metadata["price"] != "30.75" || doc.Metadata["quantity"] != "2500000" {
+			t.Errorf("Metadata = %v, want price 30.75 and quantity 2500000", doc.Metadata)
+		}
+		want := "【price】:\n30.75\n\n【quantity】:\n2500000\n\n【order】:\n{\"amounts\":[\"30.75\",\"-0.00000000000000000000000000000000000001\"]}"
+		if got := string(doc.Blob); got != want {
+			t.Errorf("content = %q, want %q", got, want)
+		}
 	}
 }

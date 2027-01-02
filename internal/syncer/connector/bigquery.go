@@ -238,16 +238,31 @@ func plainBigQueryRow(row map[string]gcpbigquery.Value) map[string]any {
 func plainBigQueryValue(value gcpbigquery.Value) any {
 	switch typed := value.(type) {
 	case map[string]gcpbigquery.Value:
-		return plainBigQueryRow(typed)
+		out := make(map[string]any, len(typed))
+		for name, item := range typed {
+			out[name] = plainBigQueryItem(item)
+		}
+		return out
 	case []gcpbigquery.Value:
 		out := make([]any, len(typed))
 		for i, item := range typed {
-			out[i] = plainBigQueryValue(item)
+			out[i] = plainBigQueryItem(item)
 		}
 		return out
 	default:
 		return value
 	}
+}
+
+func plainBigQueryItem(value gcpbigquery.Value) any {
+	if number, ok := value.(*big.Rat); ok {
+		return formatBigQueryNumeric(number)
+	}
+	return plainBigQueryValue(value)
+}
+
+func formatBigQueryNumeric(value *big.Rat) string {
+	return strings.TrimSuffix(strings.TrimRight(gcpbigquery.BigNumericString(value), "0"), ".")
 }
 
 func (i *gcpBigQueryRowIterator) Schema() []bigQueryField { return toBigQueryFields(i.it.Schema) }
@@ -783,7 +798,9 @@ func renderBigQueryContentValue(value any) string {
 	case civil.DateTime:
 		return typed.String()
 	case *big.Rat:
-		return typed.RatString()
+		return formatBigQueryNumeric(typed)
+	case float64:
+		return strconv.FormatFloat(typed, 'f', -1, 64)
 	case map[string]any:
 		data, err := json.Marshal(typed)
 		if err != nil {
@@ -814,7 +831,9 @@ func renderBigQueryMetadataValue(value any) string {
 	case civil.DateTime:
 		return typed.String()
 	case *big.Rat:
-		return typed.RatString()
+		return formatBigQueryNumeric(typed)
+	case float64:
+		return strconv.FormatFloat(typed, 'f', -1, 64)
 	case map[string]any:
 		data, err := json.Marshal(typed)
 		if err != nil {
@@ -857,7 +876,9 @@ func bigQueryValueString(value any) string {
 	case civil.DateTime:
 		return typed.String()
 	case *big.Rat:
-		return typed.RatString()
+		return formatBigQueryNumeric(typed)
+	case float64:
+		return strconv.FormatFloat(typed, 'f', -1, 64)
 	case map[string]any:
 		data, err := json.Marshal(typed)
 		if err != nil {
