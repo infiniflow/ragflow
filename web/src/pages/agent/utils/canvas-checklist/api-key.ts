@@ -39,6 +39,7 @@ import {
 import { isSerpWizOperator } from '../serpwiz-tool-name';
 import {
   agentToolFunctionName,
+  goAgentToolNames,
   isTinyFishOperator,
 } from '../tinyfish-tool-name';
 
@@ -99,24 +100,28 @@ function agentToolLookupKey(tool: unknown): string | undefined {
 
 function findToolOverride(toolParams: unknown, key: string) {
   if (!isPlainObject(toolParams)) return undefined;
-  return Object.entries(toolParams as Record<string, unknown>).find(
-    ([name, params]) =>
+  for (const [name, params] of Object.entries(
+    toolParams as Record<string, unknown>,
+  )) {
+    if (
       name.trim().toLowerCase() === key &&
       isPlainObject(params) &&
-      !isEmpty(params),
-  )?.[1];
+      !isEmpty(params)
+    ) {
+      return { name, params: params as Record<string, unknown> };
+    }
+  }
 }
 
-export function embeddedApiKey(
+export function contextDevToolOverride(
   tool: unknown,
   toolParams: unknown,
   tools: readonly unknown[],
-): unknown {
-  const inlineParams: unknown = get(tool, 'params');
-  if (!isContextDevToolRecord(tool)) return get(inlineParams, 'api_key');
+) {
+  if (!isContextDevToolRecord(tool)) return undefined;
 
   const lookupKey = agentToolLookupKey(tool);
-  if (!lookupKey) return get(inlineParams, 'api_key');
+  if (!lookupKey) return undefined;
 
   const canvasAlias = Operator.ContextDevExtract.toLowerCase();
   // BuildAll prefers the canonical key unless multiple entries share it.
@@ -129,13 +134,33 @@ export function embeddedApiKey(
       ? findToolOverride(toolParams, ContextDevRegistryKey)
       : undefined;
 
+  const override = canonicalOverride ?? findToolOverride(toolParams, lookupKey);
+  if (!override) return undefined;
+
+  const component = embeddedToolName({
+    component_name: override.params.component_name,
+  });
+  return {
+    ...override,
+    // An override can redirect the factory. Never edit another provider's key.
+    isContextDev: isContextDevOperator(
+      component && goAgentToolNames.has(component.toLowerCase())
+        ? component
+        : lookupKey,
+    ),
+  };
+}
+
+export function embeddedApiKey(
+  tool: unknown,
+  toolParams: unknown,
+  tools: readonly unknown[],
+): unknown {
   // A nonempty override replaces the entire inline parameter map.
-  return get(
-    canonicalOverride ??
-      findToolOverride(toolParams, lookupKey) ??
-      inlineParams,
-    'api_key',
-  );
+  const params =
+    contextDevToolOverride(tool, toolParams, tools)?.params ??
+    get(tool, 'params');
+  return get(params, 'api_key');
 }
 
 // The tool constructors trim the key, so whitespace alone is a missing key.
