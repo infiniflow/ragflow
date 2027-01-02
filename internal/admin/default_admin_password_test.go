@@ -17,11 +17,14 @@
 package admin
 
 import (
+	"encoding/base64"
 	"os"
 	"strings"
 	"testing"
 
 	"ragflow/internal/common"
+	"ragflow/internal/entity"
+	"ragflow/internal/ingestion/testutil"
 )
 
 func TestConfiguredSuperuserNickname(t *testing.T) {
@@ -181,5 +184,102 @@ func TestBootstrapPasswordWriteFailureRefusesAdmin(t *testing.T) {
 	}
 	if got != "" {
 		t.Fatalf("superuserPasswordForNewAdmin() = %q, want no password", got)
+	}
+}
+
+func TestInitDefaultAdminFreshSetupAndRestartPreserveCredentials(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv(common.EnvDefaultSuperuserNickname, "")
+	t.Setenv(common.EnvDefaultSuperuserEmail, "")
+	t.Setenv(common.EnvDefaultSuperuserPassword, "")
+	t.Setenv(common.EnvAdminDefaultPassword, "")
+
+	db := testutil.SetupTestDB(t, &entity.User{}, &entity.Tenant{}, &entity.UserTenant{})
+	t.Cleanup(testutil.ReplaceDBForTest(t, db))
+
+	svc := NewService()
+	if err := svc.InitDefaultAdmin(); err != nil {
+		t.Fatalf("fresh InitDefaultAdmin() error = %v", err)
+	}
+
+	rawSecret, err := os.ReadFile(adminBootstrapPasswordFile)
+	if err != nil {
+		t.Fatalf("read generated bootstrap password: %v", err)
+	}
+	generated := strings.TrimSpace(string(rawSecret))
+	if generated == "" || generated == "admin" {
+		t.Fatalf("generated bootstrap password = %q, want a non-default secret", generated)
+	}
+
+	var created entity.User
+	if err := db.Where("email = ?", "admin@ragflow.io").Take(&created).Error; err != nil {
+		t.Fatalf("load created superuser: %v", err)
+	}
+	if created.Password == nil {
+		t.Fatal("created superuser has nil password")
+	}
+	if !common.CheckWerkzeugPassword(base64.StdEncoding.EncodeToString([]byte(generated)), *created.Password) {
+		t.Fatal("stored superuser hash does not match generated bootstrap password")
+	}
+	if common.CheckWerkzeugPassword(base64.StdEncoding.EncodeToString([]byte("admin")), *created.Password) {
+		t.Fatal("stored superuser hash unexpectedly accepts hardcoded 'admin' password")
+	}
+	originalHash := *created.Password
+
+	// Simulate an operator rotating/removing the one-time bootstrap file and
+	// restarting with a different ADMIN_DEFAULT_PASSWORD: existing credentials
+	// in the persistent database must be preserved untouched.
+	if err := os.Remove(adminBootstrapPasswordFile); err != nil {
+		t.Fatalf("remove bootstrap password file: %v", err)
+	}
+	t.Setenv(common.EnvAdminDefaultPassword, "ignored-on-restart")
+	if err := svc.InitDefaultAdmin(); err != nil {
+		t.Fatalf("restart InitDefaultAdmin() with env override error = %v", err)
+	}
+	// Restart again with no env password set: still must not regenerate the
+	// bootstrap file or overwrite the existing superuser hash.
+	t.Setenv(common.EnvAdminDefaultPassword, "")
+	if err := svc.InitDefaultAdmin(); err != nil {
+		t.Fatalf("restart InitDefaultAdmin() with unset env error = %v", err)
+	}
+
+	var afterRestart entity.User
+	if err := db.Where("email = ?", "admin@ragflow.io").Take(&afterRestart).Error; err != nil {
+		t.Fatalf("reload superuser after restart: %v", err)
+	}
+	if afterRestart.Password == nil || *afterRestart.Password != originalHash {
+		t.Fatal("restart InitDefaultAdmin() modified existing superuser password hash")
+	}
+	if _, err := os.Stat(adminBootstrapPasswordFile); !os.IsNotExist(err) {
+		t.Fatalf("bootstrap file stat err = %v, want not exist after restart with existing superuser", err)
+	}
+}
+
+func TestInitDefaultAdminUsesConfiguredDeploymentSecret(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv(common.EnvDefaultSuperuserNickname, "")
+	t.Setenv(common.EnvDefaultSuperuserEmail, "")
+	t.Setenv(common.EnvDefaultSuperuserPassword, "")
+	t.Setenv(common.EnvAdminDefaultPassword, "deploy-specific-secret-42")
+
+	db := testutil.SetupTestDB(t, &entity.User{}, &entity.Tenant{}, &entity.UserTenant{})
+	t.Cleanup(testutil.ReplaceDBForTest(t, db))
+
+	if err := NewService().InitDefaultAdmin(); err != nil {
+		t.Fatalf("InitDefaultAdmin() error = %v", err)
+	}
+
+	var created entity.User
+	if err := db.Where("email = ?", "admin@ragflow.io").Take(&created).Error; err != nil {
+		t.Fatalf("load created superuser: %v", err)
+	}
+	if created.Password == nil {
+		t.Fatal("created superuser has nil password")
+	}
+	if !common.CheckWerkzeugPassword(base64.StdEncoding.EncodeToString([]byte("deploy-specific-secret-42")), *created.Password) {
+		t.Fatal("stored superuser hash does not match configured deployment secret")
+	}
+	if _, err := os.Stat(adminBootstrapPasswordFile); !os.IsNotExist(err) {
+		t.Fatalf("bootstrap file stat err = %v, want not exist when secret is explicitly configured", err)
 	}
 }

@@ -22,9 +22,12 @@ sudo sysctl -w vm.max_map_count=262144   # persist in /etc/sysctl.conf
 git clone https://github.com/infiniflow/ragflow.git
 cd ragflow/docker
 git checkout v1.1.0                      # or another release tag
-# Before first `up`: set a unique ADMIN_DEFAULT_PASSWORD in docker/.env
-# (used only when the superuser is created) and restrict host access to
-# ADMIN_SVR_HTTP_PORT (default 9381).
+# Optional: set a deployment-specific ADMIN_DEFAULT_PASSWORD in docker/.env
+# before first `up`. Leave it unset to generate a one-time random password in
+# docker/ragflow-logs/admin_bootstrap_password.txt (mode 0600).
+# Backing services stay internal to the Compose network and admin ports
+# (127.0.0.1:8081 for Admin UI, 127.0.0.1:9381 for Admin API/CLI) stay
+# loopback-bound by default.
 docker compose -f docker-compose.yml up -d
 ```
 

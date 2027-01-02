@@ -1,0 +1,93 @@
+# Opt-in host port publishing for backing services during local development
+# (for example, running `./bin/ragflow_server` on the host against containerized
+# dependencies). By default, `docker-compose-base.yml` keeps every backing
+# service strictly on the `ragflow` Compose network.
+#
+# Usage (from repository root):
+#   docker compose --env-file docker/.env \
+#     -f docker/docker-compose-base.yml \
+#     -f docker/docker-compose-dev.yml \
+#     up -d --wait es01 mysql minio nats kvrocks clickhouse
+#
+# Published ports bind to 127.0.0.1 by default. Set DEV_BIND_ADDR (or
+# VB_BIND_ADDR for Vastbase) only when intentional non-loopback access is
+# required (for example, CI runners connecting via host.docker.internal).
+services:
+  es01:
+    ports:
+      - "${DEV_BIND_ADDR:-127.0.0.1}:${ES_PORT:-1200}:9200"
+
+  opensearch39:
+    ports:
+      - "${DEV_BIND_ADDR:-127.0.0.1}:${OS_PORT:-1201}:9201"
+
+  infinity:
+    ports:
+      - "${DEV_BIND_ADDR:-127.0.0.1}:${INFINITY_THRIFT_PORT:-23817}:23817"
+      - "${DEV_BIND_ADDR:-127.0.0.1}:${INFINITY_HTTP_PORT:-23820}:23820"
+      - "${DEV_BIND_ADDR:-127.0.0.1}:${INFINITY_PSQL_PORT:-5432}:5432"
+
+  serenedb:
+    ports:
+      - "${DEV_BIND_ADDR:-127.0.0.1}:${SERENEDB_PORT:-7890}:7890"
+
+  oceanbase:
+    ports:
+      - "${DEV_BIND_ADDR:-127.0.0.1}:${OCEANBASE_PORT:-2881}:2881"
+
+  seekdb:
+    ports:
+      - "${DEV_BIND_ADDR:-127.0.0.1}:${SEEKDB_PORT:-2881}:2881"
+
+  opengauss:
+    ports:
+      - "${DEV_BIND_ADDR:-127.0.0.1}:${OPENGAUSS_PORT:-5432}:5432"
+
+  vastbase:
+    ports:
+      - "${VB_BIND_ADDR:-127.0.0.1}:${VB_PORT:-5432}:5432"
+
+  sandbox-executor-manager:
+    ports:
+      - "${DEV_BIND_ADDR:-127.0.0.1}:${SANDBOX_EXECUTOR_MANAGER_PORT:-9385}:9385"
+
+  mysql:
+    ports:
+      - "${DEV_BIND_ADDR:-127.0.0.1}:${MYSQL_PORT:-3306}:3306"
+
+  minio:
+    ports:
+      - "${DEV_BIND_ADDR:-127.0.0.1}:${MINIO_PORT:-9000}:9000"
+      - "${DEV_BIND_ADDR:-127.0.0.1}:${MINIO_CONSOLE_PORT:-9001}:9001"
+
+  kvrocks:
+    ports:
+      - "${DEV_BIND_ADDR:-127.0.0.1}:${KVROCKS_PORT:-6379}:6379"
+
+  jaeger:
+    ports:
+      - "${DEV_BIND_ADDR:-127.0.0.1}:${JAEGER_OTLP_GRPC_PORT:-4317}:4317"
+      - "${DEV_BIND_ADDR:-127.0.0.1}:${JAEGER_OTLP_HTTP_PORT:-4318}:4318"
+      - "${DEV_BIND_ADDR:-127.0.0.1}:${JAEGER_UI_PORT:-16686}:16686"
+
+  nats:
+    ports:
+      - "${DEV_BIND_ADDR:-127.0.0.1}:${NATS_PORT:-4222}:4222"
+      - "${DEV_BIND_ADDR:-127.0.0.1}:${NATS_MONITORING_PORT:-8222}:8222"
+
+  tei-cpu:
+    ports:
+      - "${DEV_BIND_ADDR:-127.0.0.1}:${TEI_PORT:-6380}:80"
+
+  tei-gpu:
+    ports:
+      - "${DEV_BIND_ADDR:-127.0.0.1}:${TEI_PORT:-6380}:80"
+
+  kibana:
+    ports:
+      - "${DEV_BIND_ADDR:-127.0.0.1}:${KIBANA_PORT:-5601}:5601"
+
+  clickhouse:
+    ports:
+      - "${DEV_BIND_ADDR:-127.0.0.1}:${CLICKHOUSE_TCP_PORT:-9900}:9000"
+      - "${DEV_BIND_ADDR:-127.0.0.1}:${CLICKHOUSE_HTTP_PORT:-8123}:8123"

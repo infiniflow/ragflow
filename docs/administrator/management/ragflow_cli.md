@@ -77,11 +77,11 @@ From the repository root, start all backend services:
 
 If this creates the first superuser, its email is `admin@ragflow.io`. Its initial
 password comes from `DEFAULT_SUPERUSER_PASSWORD` or `ADMIN_DEFAULT_PASSWORD`; if
-neither is set, RAGFlow generates a random password and writes it to
-`logs/admin_bootstrap_password.txt`. For Docker deployments, replace the sample
-`ADMIN_DEFAULT_PASSWORD=admin` in `docker/.env` before first startup whenever
-other hosts can reach the Admin Service. Changing the setting after the
-superuser exists does not reset its password.
+neither is set (the default in `docker/.env`), RAGFlow generates a random
+password and writes it with mode `0600` to `logs/admin_bootstrap_password.txt`
+(`docker/ragflow-logs/admin_bootstrap_password.txt` in Docker Compose). Changing
+the setting after the superuser exists does not reset its password on restarts or
+upgrades.
 
 Then start the CLI in Admin mode. If `--host` is omitted, it connects to `127.0.0.1:9381` by default:
 
@@ -91,7 +91,7 @@ ragflow-cli --admin
 
 When using a binary built from source, replace `ragflow-cli` with `./bin/ragflow-cli` in the following examples.
 
-Port `9381` is the default Admin Service port inside the RAGFlow container. When Docker publishes it on a different host port, replace `9381` with the actual published port. Check `ADMIN_SVR_HTTP_PORT` in **docker/.env** or the port mapping shown by `docker ps`. For example, a mapping of `0.0.0.0:49381->9381/tcp` means that the CLI must connect to port `49381`.
+Port `9381` is the default Admin Service port inside the RAGFlow container, published on `127.0.0.1:${ADMIN_SVR_HTTP_PORT}` by default (`ADMIN_BIND_ADDR` defaults to `127.0.0.1`). When Docker publishes it on a different host port, replace `9381` with the actual published port. Check `ADMIN_SVR_HTTP_PORT` in **docker/.env** or the port mapping shown by `docker ps`. For example, a mapping of `127.0.0.1:49381->9381/tcp` means that the CLI must connect to port `49381`.
 
 To connect to another Admin Service, pass a `host:port` value:
 

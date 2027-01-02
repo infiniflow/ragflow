@@ -238,6 +238,12 @@ jobs:
             fi
           fi
 
+      - name: Check rendered Compose defaults
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tools/scripts -p "test_check_compose_defaults.py" -v
+          python3 tools/scripts/check_compose_defaults.py --with-docker
+
   ragflow_go_tests:
     name: ragflow_go_tests
     needs: ragflow_preflight
@@ -499,7 +505,7 @@ jobs:
           # Engine-specific offset partitions keep concurrent engine jobs from
           # choosing the same host ports when they land on the same self-hosted runner.
           # A lock plus reservation file closes the check/start race between parallel jobs.
-               PORT_BASES=(1200 1201 23817 23820 5432 5455 9000 9001 6379 6380 6381 6601 9380 9381 9382 9385 80 443 4222 8222 9900 8123)
+               PORT_BASES=(1200 1201 23817 23820 5432 5455 9000 9001 6379 6380 6381 6601 8081 9380 9381 9382 9385 80 443 4222 8222 9900 8123)
                PARTITION_SIZE=3000
                # Keep every (base + offset) host port BELOW the Linux ephemeral
                # range (net.ipv4.ip_local_port_range, default 32768-60999). An
@@ -683,6 +689,7 @@ jobs:
                KVROCKS_PORT=$((6381 + PORT_OFFSET))
                KIBANA_PORT=$((6601 + PORT_OFFSET))
                SVR_HTTP_PORT=$((9380 + PORT_OFFSET))
+               ADMIN_WEB_HTTP_PORT=$((8081 + PORT_OFFSET))
                ADMIN_SVR_HTTP_PORT=$((9381 + PORT_OFFSET))
                SVR_MCP_PORT=$((9382 + PORT_OFFSET))
                SVR_WEB_HTTP_PORT=$((80 + PORT_OFFSET))
@@ -692,7 +699,7 @@ jobs:
 
           # Persist computed ports into .env so docker-compose uses the correct host bindings.
           # Remove previous CI overrides first; docker compose uses the last duplicate key.
-               sed -i '/^ES_PORT=/d;/^OS_PORT=/d;/^INFINITY_THRIFT_PORT=/d;/^INFINITY_HTTP_PORT=/d;/^INFINITY_PSQL_PORT=/d;/^MYSQL_PORT=/d;/^MINIO_PORT=/d;/^MINIO_CONSOLE_PORT=/d;/^REDIS_PORT=/d;/^KVROCKS_PORT=/d;/^NATS_PORT=/d;/^NATS_MONITORING_PORT=/d;/^TEI_PORT=/d;/^KIBANA_PORT=/d;/^SVR_HTTP_PORT=/d;/^ADMIN_SVR_HTTP_PORT=/d;/^SVR_MCP_PORT=/d;/^SVR_WEB_HTTP_PORT=/d;/^SVR_WEB_HTTPS_PORT=/d;/^CLICKHOUSE_TCP_PORT=/d;/^CLICKHOUSE_HTTP_PORT=/d;/^COMPOSE_PROFILES=/d;/^TEI_MODEL=/d;/^RAGFLOW_IMAGE=/d;/^DOC_ENGINE=/d' .env
+               sed -i '/^ES_PORT=/d;/^OS_PORT=/d;/^INFINITY_THRIFT_PORT=/d;/^INFINITY_HTTP_PORT=/d;/^INFINITY_PSQL_PORT=/d;/^MYSQL_PORT=/d;/^MINIO_PORT=/d;/^MINIO_CONSOLE_PORT=/d;/^REDIS_PORT=/d;/^KVROCKS_PORT=/d;/^NATS_PORT=/d;/^NATS_MONITORING_PORT=/d;/^TEI_PORT=/d;/^KIBANA_PORT=/d;/^SVR_HTTP_PORT=/d;/^ADMIN_WEB_HTTP_PORT=/d;/^ADMIN_SVR_HTTP_PORT=/d;/^SVR_MCP_PORT=/d;/^SVR_WEB_HTTP_PORT=/d;/^SVR_WEB_HTTPS_PORT=/d;/^CLICKHOUSE_TCP_PORT=/d;/^CLICKHOUSE_HTTP_PORT=/d;/^COMPOSE_PROFILES=/d;/^TEI_MODEL=/d;/^RAGFLOW_IMAGE=/d;/^DOC_ENGINE=/d;/^DEV_BIND_ADDR=/d;/^VB_BIND_ADDR=/d' .env
           # docker-compose-go.yml uses env_file: .env-go for the ragflow-cpu
           # container, so the Go server process reads COMPOSE_PROFILES and
           # TEI_MODEL from .env (not .env). Without syncing these two,
@@ -718,6 +725,7 @@ jobs:
                  echo "TEI_PORT=${TEI_PORT}"
                  echo "KIBANA_PORT=${KIBANA_PORT}"
                  echo "SVR_HTTP_PORT=${SVR_HTTP_PORT}"
+                 echo "ADMIN_WEB_HTTP_PORT=${ADMIN_WEB_HTTP_PORT}"
                  echo "ADMIN_SVR_HTTP_PORT=${ADMIN_SVR_HTTP_PORT}"
                  echo "SVR_MCP_PORT=${SVR_MCP_PORT}"
                  echo "SVR_WEB_HTTP_PORT=${SVR_WEB_HTTP_PORT}"
@@ -1010,7 +1018,7 @@ jobs:
           # Engine-specific offset partitions keep concurrent engine jobs from
           # choosing the same host ports when they land on the same self-hosted runner.
           # A lock plus reservation file closes the check/start race between parallel jobs.
-               PORT_BASES=(1200 1201 23817 23820 5432 5455 9000 9001 6379 6380 6381 6601 9380 9381 9382 9385 80 443 4222 8222 9900 8123)
+               PORT_BASES=(1200 1201 23817 23820 5432 5455 9000 9001 6379 6380 6381 6601 8081 9380 9381 9382 9385 80 443 4222 8222 9900 8123)
                PARTITION_SIZE=3000
                # Keep every (base + offset) host port BELOW the Linux ephemeral
                # range (net.ipv4.ip_local_port_range, default 32768-60999). An
@@ -1194,6 +1202,7 @@ jobs:
                KVROCKS_PORT=$((6381 + PORT_OFFSET))
                KIBANA_PORT=$((6601 + PORT_OFFSET))
                SVR_HTTP_PORT=$((9380 + PORT_OFFSET))
+               ADMIN_WEB_HTTP_PORT=$((8081 + PORT_OFFSET))
                ADMIN_SVR_HTTP_PORT=$((9381 + PORT_OFFSET))
                SVR_MCP_PORT=$((9382 + PORT_OFFSET))
                SVR_WEB_HTTP_PORT=$((80 + PORT_OFFSET))
@@ -1203,7 +1212,7 @@ jobs:
 
           # Persist computed ports into .env so docker-compose uses the correct host bindings.
           # Remove previous CI overrides first; docker compose uses the last duplicate key.
-               sed -i '/^ES_PORT=/d;/^OS_PORT=/d;/^INFINITY_THRIFT_PORT=/d;/^INFINITY_HTTP_PORT=/d;/^INFINITY_PSQL_PORT=/d;/^MYSQL_PORT=/d;/^MINIO_PORT=/d;/^MINIO_CONSOLE_PORT=/d;/^REDIS_PORT=/d;/^KVROCKS_PORT=/d;/^NATS_PORT=/d;/^NATS_MONITORING_PORT=/d;/^TEI_PORT=/d;/^KIBANA_PORT=/d;/^SVR_HTTP_PORT=/d;/^ADMIN_SVR_HTTP_PORT=/d;/^SVR_MCP_PORT=/d;/^SVR_WEB_HTTP_PORT=/d;/^SVR_WEB_HTTPS_PORT=/d;/^CLICKHOUSE_TCP_PORT=/d;/^CLICKHOUSE_HTTP_PORT=/d;/^COMPOSE_PROFILES=/d;/^TEI_MODEL=/d;/^RAGFLOW_IMAGE=/d;/^DOC_ENGINE=/d' .env
+               sed -i '/^ES_PORT=/d;/^OS_PORT=/d;/^INFINITY_THRIFT_PORT=/d;/^INFINITY_HTTP_PORT=/d;/^INFINITY_PSQL_PORT=/d;/^MYSQL_PORT=/d;/^MINIO_PORT=/d;/^MINIO_CONSOLE_PORT=/d;/^REDIS_PORT=/d;/^KVROCKS_PORT=/d;/^NATS_PORT=/d;/^NATS_MONITORING_PORT=/d;/^TEI_PORT=/d;/^KIBANA_PORT=/d;/^SVR_HTTP_PORT=/d;/^ADMIN_WEB_HTTP_PORT=/d;/^ADMIN_SVR_HTTP_PORT=/d;/^SVR_MCP_PORT=/d;/^SVR_WEB_HTTP_PORT=/d;/^SVR_WEB_HTTPS_PORT=/d;/^CLICKHOUSE_TCP_PORT=/d;/^CLICKHOUSE_HTTP_PORT=/d;/^COMPOSE_PROFILES=/d;/^TEI_MODEL=/d;/^RAGFLOW_IMAGE=/d;/^DOC_ENGINE=/d;/^DEV_BIND_ADDR=/d;/^VB_BIND_ADDR=/d' .env
           # docker-compose-go.yml uses env_file: .env-go for the ragflow-cpu
           # container, so the Go server process reads COMPOSE_PROFILES and
           # TEI_MODEL from .env (not .env). Without syncing these two,
@@ -1229,6 +1238,7 @@ jobs:
                  echo "TEI_PORT=${TEI_PORT}"
                  echo "KIBANA_PORT=${KIBANA_PORT}"
                  echo "SVR_HTTP_PORT=${SVR_HTTP_PORT}"
+                 echo "ADMIN_WEB_HTTP_PORT=${ADMIN_WEB_HTTP_PORT}"
                  echo "ADMIN_SVR_HTTP_PORT=${ADMIN_SVR_HTTP_PORT}"
                  echo "SVR_MCP_PORT=${SVR_MCP_PORT}"
                  echo "SVR_WEB_HTTP_PORT=${SVR_WEB_HTTP_PORT}"
@@ -1301,6 +1311,120 @@ jobs:
           TEST_RC=${PIPESTATUS[0]}
           set -eo pipefail
           exit ${TEST_RC}
+
+      - name: Verify Compose defaults and fresh/restart admin lifecycle
+        if: ${{ env.HAS_GO == 'true' }}
+        run: |
+          set -euo pipefail
+          export http_proxy="" https_proxy="" no_proxy="" HTTP_PROXY="" HTTPS_PROXY="" NO_PROXY=""
+          COMPOSE_FILE=docker/docker-compose.yml
+
+          # 1. Backing services must publish no host ports by default.
+          for c in $(sudo docker ps -q --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}"); do
+            svc=$(sudo docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "$c")
+            if [[ "${svc}" == "ragflow-cpu" ]]; then
+              continue
+            fi
+            published=$(sudo docker inspect -f '{{range $p, $conf := .NetworkSettings.Ports}}{{if $conf}}{{$p}} {{end}}{{end}}' "$c")
+            if [[ -n "${published// /}" ]]; then
+              echo "::error::Backing service ${svc} unexpectedly published host ports: ${published}"
+              exit 1
+            fi
+          done
+
+          # 2. Public application listener must separate administrative routes.
+          for admin_path in /api/v1/admin/ping /admin; do
+            status=$(curl -sS -o /dev/null -w '%{http_code}' "${HOST_ADDRESS}${admin_path}")
+            if [[ "${status}" != "403" ]]; then
+              echo "::error::Expected 403 for ${HOST_ADDRESS}${admin_path}, got ${status}"
+              exit 1
+            fi
+          done
+
+          # 3. Fresh setup generates a mode-0600 one-time bootstrap secret (not "admin").
+          BOOTSTRAP_FILE=docker/ragflow-logs/admin_bootstrap_password.txt
+          sudo test -s "${BOOTSTRAP_FILE}"
+          mode=$(sudo stat -c '%a' "${BOOTSTRAP_FILE}")
+          if [[ "${mode}" != "600" ]]; then
+            echo "::error::Expected ${BOOTSTRAP_FILE} mode 600, got ${mode}"
+            exit 1
+          fi
+          BOOTSTRAP_PW=$(sudo tr -d '\r\n' < "${BOOTSTRAP_FILE}")
+          if [[ -z "${BOOTSTRAP_PW}" || "${BOOTSTRAP_PW}" == "admin" ]]; then
+            echo "::error::Generated admin bootstrap password is empty or hardcoded 'admin'"
+            exit 1
+          fi
+
+          RAGFLOW_CID=$(sudo docker compose -f "${COMPOSE_FILE}" -p "${COMPOSE_PROJECT_NAME}" ps -q ragflow-cpu)
+          if [[ -z "${RAGFLOW_CID}" ]]; then
+            echo "::error::Could not find running ragflow-cpu container"
+            exit 1
+          fi
+
+          # Dedicated admin Nginx listener serves /api/v1/admin/ping and blocks /api/v1/admin/reports.
+          admin_ping=$(sudo docker exec "${RAGFLOW_CID}" curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8081/api/v1/admin/ping)
+          if [[ "${admin_ping}" != "200" ]]; then
+            echo "::error::Expected 200 from dedicated admin listener /api/v1/admin/ping, got ${admin_ping}"
+            exit 1
+          fi
+          admin_reports=$(sudo docker exec "${RAGFLOW_CID}" curl -sS -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8081/api/v1/admin/reports)
+          if [[ "${admin_reports}" != "403" ]]; then
+            echo "::error::Expected 403 from dedicated admin listener /api/v1/admin/reports, got ${admin_reports}"
+            exit 1
+          fi
+
+          admin_login_code() {
+            local cid=$1 raw_pw=$2 b64 resp
+            b64=$(python3 -c 'import base64, sys; print(base64.b64encode(sys.argv[1].encode()).decode())' "${raw_pw}")
+            resp=$(sudo docker exec "${cid}" curl -sS -X POST http://127.0.0.1:9381/api/v1/admin/login \
+              -H 'Content-Type: application/json' \
+              -d "{\"email\":\"admin@ragflow.io\",\"password\":\"${b64}\"}")
+            python3 -c 'import json, sys; print(json.loads(sys.argv[1]).get("code", -1))' "${resp}"
+          }
+
+          if [[ "$(admin_login_code "${RAGFLOW_CID}" "admin")" == "0" ]]; then
+            echo "::error::Hardcoded 'admin' password unexpectedly succeeded on fresh setup"
+            exit 1
+          fi
+          if [[ "$(admin_login_code "${RAGFLOW_CID}" "${BOOTSTRAP_PW}")" != "0" ]]; then
+            echo "::error::Generated bootstrap password failed admin login on fresh setup"
+            exit 1
+          fi
+
+          # 4. Restart with persistent volumes (down WITHOUT -v): existing credentials
+          # must be preserved even when the bootstrap file is removed and a new
+          # ADMIN_DEFAULT_PASSWORD is set.
+          sudo rm -f "${BOOTSTRAP_FILE}"
+          echo "ADMIN_DEFAULT_PASSWORD=ignored-on-restart" >> docker/.env
+          sudo docker compose -f "${COMPOSE_FILE}" -p "${COMPOSE_PROJECT_NAME}" down
+          sudo docker compose -f "${COMPOSE_FILE}" -p "${COMPOSE_PROJECT_NAME}" up -d
+
+          READY=0
+          for i in $(seq 1 60); do
+            if curl -fsS --connect-timeout 5 "${HOST_ADDRESS}/api/v1/system/healthz" >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 5
+          done
+          if [[ "${READY}" != "1" ]]; then
+            echo "::error::RAGFlow did not become healthy after persistent-volume restart"
+            exit 1
+          fi
+
+          RAGFLOW_CID=$(sudo docker compose -f "${COMPOSE_FILE}" -p "${COMPOSE_PROJECT_NAME}" ps -q ragflow-cpu)
+          if [[ "$(admin_login_code "${RAGFLOW_CID}" "${BOOTSTRAP_PW}")" != "0" ]]; then
+            echo "::error::Existing admin password was not preserved across persistent-volume restart"
+            exit 1
+          fi
+          if [[ "$(admin_login_code "${RAGFLOW_CID}" "ignored-on-restart")" == "0" ]]; then
+            echo "::error::Restart unexpectedly overwrote existing admin password from ADMIN_DEFAULT_PASSWORD"
+            exit 1
+          fi
+          if sudo test -e "${BOOTSTRAP_FILE}"; then
+            echo "::error::Restart with existing superuser unexpectedly recreated ${BOOTSTRAP_FILE}"
+            exit 1
+          fi
 
       - name: Collect ragflow log Elasticsearch
         if: ${{ !cancelled() }}
@@ -1494,7 +1618,7 @@ jobs:
           # Engine-specific offset partitions keep concurrent engine jobs from
           # choosing the same host ports when they land on the same self-hosted runner.
           # A lock plus reservation file closes the check/start race between parallel jobs.
-               PORT_BASES=(1200 1201 23817 23820 5432 5455 9000 9001 6379 6380 6381 6601 9380 9381 9382 9385 80 443 4222 8222 9900 8123)
+               PORT_BASES=(1200 1201 23817 23820 5432 5455 9000 9001 6379 6380 6381 6601 8081 9380 9381 9382 9385 80 443 4222 8222 9900 8123)
                PARTITION_SIZE=3000
                # Keep every (base + offset) host port BELOW the Linux ephemeral
                # range (net.ipv4.ip_local_port_range, default 32768-60999). An
@@ -1678,6 +1802,7 @@ jobs:
                KVROCKS_PORT=$((6381 + PORT_OFFSET))
                KIBANA_PORT=$((6601 + PORT_OFFSET))
                SVR_HTTP_PORT=$((9380 + PORT_OFFSET))
+               ADMIN_WEB_HTTP_PORT=$((8081 + PORT_OFFSET))
                ADMIN_SVR_HTTP_PORT=$((9381 + PORT_OFFSET))
                SVR_MCP_PORT=$((9382 + PORT_OFFSET))
                SVR_WEB_HTTP_PORT=$((80 + PORT_OFFSET))
@@ -1687,7 +1812,7 @@ jobs:
 
           # Persist computed ports into .env so docker-compose uses the correct host bindings.
           # Remove previous CI overrides first; docker compose uses the last duplicate key.
-               sed -i '/^ES_PORT=/d;/^OS_PORT=/d;/^INFINITY_THRIFT_PORT=/d;/^INFINITY_HTTP_PORT=/d;/^INFINITY_PSQL_PORT=/d;/^MYSQL_PORT=/d;/^MINIO_PORT=/d;/^MINIO_CONSOLE_PORT=/d;/^REDIS_PORT=/d;/^KVROCKS_PORT=/d;/^NATS_PORT=/d;/^NATS_MONITORING_PORT=/d;/^TEI_PORT=/d;/^KIBANA_PORT=/d;/^SVR_HTTP_PORT=/d;/^ADMIN_SVR_HTTP_PORT=/d;/^SVR_MCP_PORT=/d;/^SVR_WEB_HTTP_PORT=/d;/^SVR_WEB_HTTPS_PORT=/d;/^CLICKHOUSE_TCP_PORT=/d;/^CLICKHOUSE_HTTP_PORT=/d;/^COMPOSE_PROFILES=/d;/^TEI_MODEL=/d;/^RAGFLOW_IMAGE=/d;/^DOC_ENGINE=/d' .env
+               sed -i '/^ES_PORT=/d;/^OS_PORT=/d;/^INFINITY_THRIFT_PORT=/d;/^INFINITY_HTTP_PORT=/d;/^INFINITY_PSQL_PORT=/d;/^MYSQL_PORT=/d;/^MINIO_PORT=/d;/^MINIO_CONSOLE_PORT=/d;/^REDIS_PORT=/d;/^KVROCKS_PORT=/d;/^NATS_PORT=/d;/^NATS_MONITORING_PORT=/d;/^TEI_PORT=/d;/^KIBANA_PORT=/d;/^SVR_HTTP_PORT=/d;/^ADMIN_WEB_HTTP_PORT=/d;/^ADMIN_SVR_HTTP_PORT=/d;/^SVR_MCP_PORT=/d;/^SVR_WEB_HTTP_PORT=/d;/^SVR_WEB_HTTPS_PORT=/d;/^CLICKHOUSE_TCP_PORT=/d;/^CLICKHOUSE_HTTP_PORT=/d;/^COMPOSE_PROFILES=/d;/^TEI_MODEL=/d;/^RAGFLOW_IMAGE=/d;/^DOC_ENGINE=/d;/^DEV_BIND_ADDR=/d;/^VB_BIND_ADDR=/d' .env
           # docker-compose-go.yml uses env_file: .env-go for the ragflow-cpu
           # container, so the Go server process reads COMPOSE_PROFILES and
           # TEI_MODEL from .env (not .env). Without syncing these two,
@@ -1713,6 +1838,7 @@ jobs:
                  echo "TEI_PORT=${TEI_PORT}"
                  echo "KIBANA_PORT=${KIBANA_PORT}"
                  echo "SVR_HTTP_PORT=${SVR_HTTP_PORT}"
+                 echo "ADMIN_WEB_HTTP_PORT=${ADMIN_WEB_HTTP_PORT}"
                  echo "ADMIN_SVR_HTTP_PORT=${ADMIN_SVR_HTTP_PORT}"
                  echo "SVR_MCP_PORT=${SVR_MCP_PORT}"
                  echo "SVR_WEB_HTTP_PORT=${SVR_WEB_HTTP_PORT}"
@@ -1729,6 +1855,8 @@ jobs:
                  echo "COMPOSE_PROFILES=infinity,tei-cpu,metadata-mysql"
                  echo "TEI_MODEL=BAAI/bge-small-en-v1.5"
                  echo "DOC_ENGINE=${DOC_ENGINE}"
+                 echo "DEV_BIND_ADDR=0.0.0.0"
+                 echo "VB_BIND_ADDR=0.0.0.0"
                } >> .env
           # Sync COMPOSE_PROFILES and TEI_MODEL into .env so the Go
           # server container (env_file: .env) sees the same TEI bypass
@@ -1759,10 +1887,10 @@ jobs:
             echo "KVROCKS_PORT missing from docker/.env — compose would fall back to host 6379" >&2
             exit 1
           }
-          COMPOSE_FILE=docker/docker-compose.yml
-          sudo docker compose -f "${COMPOSE_FILE}" -p ${COMPOSE_PROJECT_NAME} down -v || true
+          COMPOSE_FILES=(--env-file docker/.env -f docker/docker-compose-base.yml -f docker/docker-compose-dev.yml)
+          sudo docker compose "${COMPOSE_FILES[@]}" -p ${COMPOSE_PROJECT_NAME} down -v || true
           sudo docker ps -a --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" -q | xargs -r sudo docker rm -f
-          sudo docker compose -f "${COMPOSE_FILE}" -p ${COMPOSE_PROJECT_NAME} up -d
+          sudo docker compose "${COMPOSE_FILES[@]}" -p ${COMPOSE_PROJECT_NAME} up -d
 
       - name: Wait for service stack to be ready
         run: |
@@ -1918,7 +2046,7 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
-          COMPOSE_FILE=docker/docker-compose.yml
+          COMPOSE_FILES=(--env-file docker/.env -f docker/docker-compose-base.yml -f docker/docker-compose-dev.yml)
           # This teardown runs with `if: always()`. The prepare step exports
           # COMPOSE_PROJECT_NAME, but if an earlier step failed and skipped the
           # prepare step there is no stack to remove — and `set -u` would turn
@@ -1927,7 +2055,7 @@ jobs:
             echo "COMPOSE_PROJECT_NAME is unset; nothing to tear down"
             exit 0
           fi
-          sudo docker compose -f "${COMPOSE_FILE}" -p ${COMPOSE_PROJECT_NAME} down -v || true
+          sudo docker compose "${COMPOSE_FILES[@]}" -p ${COMPOSE_PROJECT_NAME} down -v || true
           sudo docker ps -a --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" -q | xargs -r sudo docker rm -f
           # Release the per-port docker-network guards reserved by the prepare step.
           for g in ${PORT_RESERVATION}; do sudo docker network rm "$g" >/dev/null 2>&1 || true; done

@@ -56,7 +56,7 @@ This guide deploys RAGFlow using Docker images and the Docker Compose configurat
 
    To deploy another version, replace `v1.1.0` with a tag from the [Releases](https://github.com/infiniflow/ragflow/releases) page. Before starting the services, ensure `RAGFLOW_IMAGE` in `docker/.env` uses the matching image tag.
 
-   The `docker/.env` file controls `DOC_ENGINE`, service ports, and dependency credentials. Change the default passwords before deploying to a network-accessible host.
+   The `docker/.env` file controls `DOC_ENGINE`, service ports, and dependency credentials. By default, backing services remain strictly on the internal Compose network, administrative endpoints are separated onto loopback-bound ports (`http://127.0.0.1:8081/admin` for Admin UI and `127.0.0.1:9381` for Admin API/CLI), and first startup generates a one-time random superuser password in `docker/ragflow-logs/admin_bootstrap_password.txt` (mode `0600`) unless you set `ADMIN_DEFAULT_PASSWORD` or `DEFAULT_SUPERUSER_PASSWORD` beforehand. Change the backing service passwords in `docker/.env` before exposing them or deploying in production.
 
    In the RAGFlow open-source 1.0 release, DeepDoc layout analysis, OCR, and table recognition use CPU inference.
 
@@ -75,7 +75,7 @@ This guide deploys RAGFlow using Docker images and the Docker Compose configurat
 
    A successful response has HTTP status 200. If you changed `SVR_WEB_HTTP_PORT` in `.env`, include that port in the URL. Wait for this check to pass before opening the web interface.
 
-5. Open `http://IP_OF_YOUR_MACHINE` in a browser and log in. If you changed `SVR_WEB_HTTP_PORT` in `.env`, include that port in the URL. For first-time access, register an account if registration is available, or use an account provided by your administrator.
+5. Open `http://IP_OF_YOUR_MACHINE` in a browser and log in. If you changed `SVR_WEB_HTTP_PORT` in `.env`, include that port in the URL. For first-time access, register an account if registration is available, or use an account provided by your administrator. To open the separated Admin UI on the host, visit `http://127.0.0.1:8081/admin` and sign in as `admin@ragflow.io` using the one-time password in `docker/ragflow-logs/admin_bootstrap_password.txt` (or the deployment-specific `ADMIN_DEFAULT_PASSWORD` you configured before first startup).
 
 The RAGFlow container runs the API server, ingestion workers, and data synchronization. Its startup script runs the database migrations before starting the services.
 
