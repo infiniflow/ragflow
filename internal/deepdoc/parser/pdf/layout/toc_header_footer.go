@@ -140,6 +140,9 @@ var (
 	// tocSentenceBreakPattern matches a sentence end with more text behind it,
 	// which a paragraph has and a title does not.
 	tocSentenceBreakPattern = regexp.MustCompile(`[.!?]\s+\S|[。！？]\S`)
+	// tocSentenceEndPattern matches a line that ends as a sentence. A run of
+	// dots is a leader or an ellipsis, not a sentence end.
+	tocSentenceEndPattern = regexp.MustCompile(`[^.…⋯·\s][.!?。！？]["'”’)）]*$`)
 )
 
 // ---------------------------------------------------------------------------
@@ -500,9 +503,14 @@ func isNumberedTitle(text string) bool {
 	return !tocSentenceBreakPattern.MatchString(title)
 }
 
-// HasProse reports whether any line of text is long enough to be a paragraph
-// and is not a TOC entry.
+// HasProse reports whether any line of text is body text: it ends as a
+// sentence, or it is long enough to be a paragraph and is not a TOC entry.
 func HasProse(text string) bool {
+	for line := range strings.Lines(text) {
+		if tocSentenceEndPattern.MatchString(strings.TrimSpace(line)) {
+			return true
+		}
+	}
 	boxes := TextLineBoxes(0, text)
 	indices := make([]int, len(boxes))
 	for i := range boxes {

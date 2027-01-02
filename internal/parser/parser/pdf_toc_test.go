@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -175,6 +176,7 @@ func TestRemovePDFTOCWithoutPagesKeepsBody(t *testing.T) {
 	}{
 		{"TOC rendered as a table", []map[string]any{text("Contents"), table, text("The service starts."), text("It reads a file."), text("The service stops.")}, []string{"<table>", "The service starts.", "It reads a file.", "The service stops."}},
 		{"entries and body text in one item", []map[string]any{text("Contents"), text(entries + "\n" + bodyParagraph), text("It reads a file.")}, []string{"configuration once", "It reads a file."}},
+		{"entries and short body lines in one item", []map[string]any{text("Contents"), text(entries + strings.Repeat("\nThe service reads its configuration file.", 4)), text("It reads a file.")}, []string{"its configuration file", "It reads a file."}},
 		{"paragraph between the entries and the first chapter", []map[string]any{text("Contents"), text("Chapter 1 Scope"), text("Chapter 2 Limits"), text(bodyParagraph), text("Chapter 1 Scope"), text("It reads a file.")}, []string{"configuration once", "It reads a file."}},
 	}
 	for _, tc := range cases {
@@ -184,6 +186,28 @@ func TestRemovePDFTOCWithoutPagesKeepsBody(t *testing.T) {
 				if !hasText(got, want) {
 					t.Errorf("%q was removed; texts = %q", want, resultTexts(got))
 				}
+			}
+		})
+	}
+}
+
+// The text decides whether pages are known, and Markdown headings keep their
+// marker in the output.
+func TestRemovePDFTOCWithoutTextPages(t *testing.T) {
+	text := func(s string) map[string]any { return map[string]any{"text": s, "doc_type_kwd": "text"} }
+	image := map[string]any{"text": "", "doc_type_kwd": "image", "page_number": 1}
+	cases := []struct {
+		name  string
+		items []map[string]any
+		want  []string
+	}{
+		{"only an image has a page", []map[string]any{text("Contents"), text("Chapter 1 Scope"), text("Chapter 1 Scope"), text("It reads a file."), image}, []string{"Chapter 1 Scope", "It reads a file.", ""}},
+		{"Markdown headings", []map[string]any{text("# Contents"), text("Chapter 1 Scope"), text("Chapter 2 Limits"), text("## Chapter 1 Scope"), text("It reads a file.")}, []string{"## Chapter 1 Scope", "It reads a file."}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resultTexts(RemovePDFTOC(pdfTOCResult(0, nil, tc.items...))); !slices.Equal(got, tc.want) {
+				t.Errorf("texts = %q, want %q", got, tc.want)
 			}
 		})
 	}

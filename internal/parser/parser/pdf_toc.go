@@ -17,9 +17,15 @@
 package parser
 
 import (
+	"regexp"
+
 	pdflayout "ragflow/internal/deepdoc/parser/pdf/layout"
 	deepdoctype "ragflow/internal/deepdoc/parser/type"
 )
+
+// markdownHeadingMarker matches the marker that MarkdownParser keeps in front
+// of a heading.
+var markdownHeadingMarker = regexp.MustCompile(`^#{1,6}\s+`)
 
 // RemovePDFTOC applies remove_toc to a normalized result of a PDF backend
 // other than DeepDoc, which removes the TOC from its own boxes before merging
@@ -27,7 +33,8 @@ import (
 //
 // Pages are selected by DeepDoc's detector. Only text items are removed from
 // them: a table or an image is never a TOC entry. When the backend reports no
-// pages at all, the heading heuristic used for DOCX and HTML applies instead.
+// page for any text, the heading heuristic used for DOCX and HTML applies
+// instead.
 func RemovePDFTOC(result ParseResult) ParseResult {
 	if result.Err != nil || len(result.JSON) == 0 {
 		return result
@@ -36,10 +43,12 @@ func RemovePDFTOC(result ParseResult) ParseResult {
 	itemPages := make([][]int, len(fields))
 	var boxes []deepdoctype.TextBox
 	firstPage := -1
+	textHasPages := false
 	tocFirst, tocEnd := pdflayout.TOCOutlineRange(pdfOutlinesFromFileMeta(result.File))
 	outlinePages := map[int]bool{}
 	for i, item := range fields {
 		itemPages[i] = pdfItemPages(item)
+		textHasPages = textHasPages || (len(itemPages[i]) > 0 && isPDFTextItem(item))
 		for _, page := range itemPages[i] {
 			if firstPage < 0 || page < firstPage {
 				firstPage = page
@@ -52,7 +61,7 @@ func RemovePDFTOC(result ParseResult) ParseResult {
 			}
 		}
 	}
-	if firstPage < 0 {
+	if !textHasPages {
 		return removePagelessPDFTOC(result, fields)
 	}
 
@@ -80,7 +89,7 @@ func removePagelessPDFTOC(result ParseResult, fields []map[string]any) ParseResu
 	var texts []map[string]any
 	for _, item := range fields {
 		if isPDFTextItem(item) {
-			texts = append(texts, item)
+			texts = append(texts, map[string]any{"text": plainItemText(item)})
 		}
 	}
 	english := isEnglishItems(texts)
@@ -118,7 +127,7 @@ func textRunWithoutTOC(fields []map[string]any, start, end int, english bool) []
 	run := make([]map[string]any, 0, end-start)
 	for i := start; i < end; i++ {
 		all = append(all, i)
-		run = append(run, map[string]any{"text": fields[i]["text"], "index": i})
+		run = append(run, map[string]any{"text": plainItemText(fields[i]), "index": i})
 	}
 	var kept []int
 	isKept := map[int]bool{}
@@ -133,6 +142,11 @@ func textRunWithoutTOC(fields []map[string]any, start, end int, english bool) []
 		}
 	}
 	return kept
+}
+
+// plainItemText returns an item's text without a Markdown heading marker.
+func plainItemText(item map[string]any) string {
+	return markdownHeadingMarker.ReplaceAllString(itemText(item), "")
 }
 
 func isPDFTextItem(item map[string]any) bool {
