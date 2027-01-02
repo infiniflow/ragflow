@@ -69,16 +69,23 @@ initialization and service startup in the same order as a host-run server.
 docker compose --env-file docker/.env -f docker/docker-compose.yml --profile cpu up -d
 ```
 
-Before first startup, replace `ADMIN_DEFAULT_PASSWORD` in `docker/.env` with a
-deployment-specific secret when the Admin Service is reachable by other hosts.
-The checked-in value is `admin`. The Go Compose deployment publishes the Admin
-Service on host port `9381` by default, so restrict that port to trusted
-administrators. Changing the password setting after the first superuser has
-been created does not change the account password.
+By default, `ADMIN_DEFAULT_PASSWORD` is unset in `docker/.env`: on first startup
+with no existing superuser, RAGFlow generates a random one-time password and writes
+it (mode `0600`) to `docker/ragflow-logs/admin_bootstrap_password.txt`. You can
+alternatively set a deployment-specific `ADMIN_DEFAULT_PASSWORD` (or
+`DEFAULT_SUPERUSER_PASSWORD`) before first startup. Changing the setting after the
+first superuser has been created does not reset the account password on restarts or
+upgrades.
 
-The API server is published on host port `9380` by default. Use
-`ADMIN_SVR_HTTP_PORT` and `SVR_HTTP_PORT` to change the corresponding published
-host ports.
+Administrative access is separated from public application ports (`80`/`443`, which
+return `403` for `/admin` and `/api/v1/admin`) and bound to `127.0.0.1` by default:
+- Admin UI via Nginx: `http://127.0.0.1:8081/admin` (`ADMIN_WEB_HTTP_PORT`, default `8081`)
+- Admin REST API / CLI: `http://127.0.0.1:9381` (`ADMIN_SVR_HTTP_PORT`, default `9381`)
+
+Set `ADMIN_BIND_ADDR` in `docker/.env` only when exposing administrative access on a
+trusted management interface. The direct Go API port (`9380`) is not published by
+default; normal application traffic goes through Nginx on `SVR_WEB_HTTP_PORT` /
+`SVR_WEB_HTTPS_PORT`.
 
 Use the Go Compose entry point documented in [Go Docker deployment](../../../docker/README.md). The server initializes the first superuser automatically.
 

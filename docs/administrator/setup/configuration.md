@@ -15,8 +15,9 @@ The Go Docker deployment uses the following files:
 
 - [.env](https://github.com/infiniflow/ragflow/blob/main/docker/.env): Defines the Docker image, service profiles, published ports, credentials, and other deployment environment variables.
 - [service_conf.yaml.template](https://github.com/infiniflow/ragflow/blob/main/docker/service_conf.yaml.template): Defines the configuration consumed by the Go services. The container generates `service_conf.yaml` from this template and substitutes its environment variables during startup.
-- [docker-compose.yml](https://github.com/infiniflow/ragflow/blob/main/docker/docker-compose.yml): Starts the Go RAGFlow service together with the dependencies selected through Compose profiles.
-- [docker-compose-base.yml](https://github.com/infiniflow/ragflow/blob/main/docker/docker-compose-base.yml): Defines shared dependencies such as the document engine, metadata database, MinIO, Kvrocks, NATS, and ClickHouse.
+- [docker-compose.yml](https://github.com/infiniflow/ragflow/blob/main/docker/docker-compose.yml): Starts the Go RAGFlow service together with the dependencies selected through Compose profiles. Publishes Nginx application ports (`80`/`443`) and keeps administrative ports (`8081`/`9381`) separated on `127.0.0.1` by default.
+- [docker-compose-base.yml](https://github.com/infiniflow/ragflow/blob/main/docker/docker-compose-base.yml): Defines shared dependencies on the internal `ragflow` Compose network with no host-published ports by default.
+- [docker-compose-dev.yml](https://github.com/infiniflow/ragflow/blob/main/docker/docker-compose-dev.yml): Opt-in Compose override that publishes backing service ports to `127.0.0.1` (configurable via `DEV_BIND_ADDR` or `VB_BIND_ADDR`) for local host-run development.
 
 To change the public HTTP or HTTPS port, update `SVR_WEB_HTTP_PORT` or `SVR_WEB_HTTPS_PORT` in **docker/.env**. Their defaults are `80` and `443`.
 
@@ -125,12 +126,20 @@ NATS JetStream provides the message queue used by the Go services.
 
 ### RAGFlow
 
-- `SVR_HTTP_PORT`
-  The target Go API port published by Compose. Defaults to `9380`. Normal browser and API traffic should use the public Nginx port unless direct access is required.
-- `ADMIN_SVR_HTTP_PORT`
-  The target Go Admin port published by Compose. Defaults to `9381`.
 - `SVR_WEB_HTTP_PORT`, `SVR_WEB_HTTPS_PORT`
-  The public Nginx ports. Defaults to `80` and `443`.
+  The public Nginx application ports (Web UI and `/api/v1`). Defaults to `80` and `443`. Administrative paths (`/admin`, `/api/v1/admin`) return `403` on these listeners.
+- `ADMIN_BIND_ADDR`
+  Host interface bound for administrative ports (`ADMIN_WEB_HTTP_PORT` and `ADMIN_SVR_HTTP_PORT`). Defaults to `127.0.0.1`.
+- `ADMIN_WEB_HTTP_PORT`
+  Dedicated Nginx Admin UI port bound to `ADMIN_BIND_ADDR`. Defaults to `8081`.
+- `ADMIN_SVR_HTTP_PORT`
+  Go Admin REST API / CLI port bound to `ADMIN_BIND_ADDR`. Defaults to `9381`.
+- `ADMIN_DEFAULT_PASSWORD`
+  Optional initial password for the first superuser (`admin@ragflow.io`). Unset by default so first startup generates a one-time random password in `docker/ragflow-logs/admin_bootstrap_password.txt` (mode `0600`). Preserved across restarts and upgrades once created.
+- `SVR_HTTP_PORT`
+  Optional direct Go API port (not published by default; normal browser and API traffic should use the public Nginx port). Defaults to `9380`.
+- `DEV_BIND_ADDR`
+  Host bind address used when opting into backing-service port publishing with `docker-compose-dev.yml`. Defaults to `127.0.0.1`.
 - `RAGFLOW_IMAGE`
   The Go RAGFlow image used by `docker-compose.yml`. Select the official Go image for the required release, or use the locally built `ragflow:go-local` image.
 - `RAGFLOW_CONNECTOR_KEY`

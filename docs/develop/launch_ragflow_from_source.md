@@ -109,11 +109,14 @@ sudo sysctl -w vm.max_map_count=262144
 The change made with `sysctl -w` is temporary. To preserve it after a reboot, add `vm.max_map_count=262144` to `/etc/sysctl.conf`.
 
 ```bash
-docker compose --env-file docker/.env -f docker/docker-compose-base.yml up -d --wait es01 mysql minio nats kvrocks clickhouse
+docker compose --env-file docker/.env \
+  -f docker/docker-compose-base.yml \
+  -f docker/docker-compose-dev.yml \
+  up -d --wait es01 mysql minio nats kvrocks clickhouse
 docker ps
 ```
 
-The base Compose file also defines an unprofiled Redis service. Starting every service with `up -d` can make Redis and Kvrocks compete for host port 6379; the explicit service list above starts Kvrocks for the Go backend. Compose may print a warning that `REDIS_PORT` is unset because the unused Redis service is still parsed.
+`docker/docker-compose-base.yml` keeps backing services on the internal Compose network by default; layering `docker/docker-compose-dev.yml` opts into publishing their ports on `127.0.0.1` so a host-run Go binary can reach them. Set `DEV_BIND_ADDR` only if another host or container bridge must reach those ports.
 
 Check that the services are ready before migrating. For this host-run setup, edit **`conf/service_conf.yaml`** if you changed the published ports or credentials in `docker/.env`. The defaults include MySQL at `localhost:3306`, Elasticsearch at `localhost:1200`, MinIO at `localhost:9000`, Kvrocks at `localhost:6379`, NATS at `localhost:4222`, and ClickHouse at `localhost:9900`. Do not edit `docker/service_conf.yaml.template` for a Go process launched directly on the host, and no `/etc/hosts` entries for Docker service names are needed.
 
@@ -177,8 +180,10 @@ The direct Go API health check and frontend should return HTTP 200, the version 
 Press `Ctrl+C` in the frontend and Go server terminals. To stop the dependency containers started in step 2:
 
 ```bash
-docker compose --env-file docker/.env -f docker/docker-compose-base.yml stop \
-  es01 mysql minio nats kvrocks clickhouse
+docker compose --env-file docker/.env \
+  -f docker/docker-compose-base.yml \
+  -f docker/docker-compose-dev.yml \
+  stop es01 mysql minio nats kvrocks clickhouse
 ```
 
-`stop` preserves the dependency containers for the next development session. To remove the containers and Compose network while keeping named data volumes, use `docker compose --env-file docker/.env -f docker/docker-compose-base.yml down`.
+`stop` preserves the dependency containers for the next development session. To remove the containers and Compose network while keeping named data volumes, use `docker compose --env-file docker/.env -f docker/docker-compose-base.yml -f docker/docker-compose-dev.yml down`.

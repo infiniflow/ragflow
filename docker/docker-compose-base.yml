@@ -9,8 +9,6 @@ services:
     # entrypoint.sh needs a writable temp dir for bash here-documents.
     tmpfs:
       - /tmp:mode=1777,size=512m
-    ports:
-      - ${ES_PORT}:9200
     env_file: .env
     environment:
       - node.name=es01
@@ -47,8 +45,6 @@ services:
     image: opensearchproject/opensearch:3.9.0
     volumes:
       - osdata39:/usr/share/opensearch/data
-    ports:
-      - ${OS_PORT}:9201
     env_file: .env
     environment:
       - node.name=opensearch39
@@ -89,10 +85,6 @@ services:
       - infinity_data:/var/infinity
       - ./infinity_conf.toml:/infinity_conf.toml
     command: ["-f", "/infinity_conf.toml"]
-    ports:
-      - ${INFINITY_THRIFT_PORT}:23817
-      - ${INFINITY_HTTP_PORT}:23820
-      - ${INFINITY_PSQL_PORT}:5432
     env_file: .env
     mem_limit: ${MEM_LIMIT}
     ulimits:
@@ -116,8 +108,6 @@ services:
     env_file: .env
     environment:
       - POSTGRES_PASSWORD=${SERENEDB_PASSWORD}
-    ports:
-      - ${SERENEDB_PORT}:7890
     volumes:
       - serenedb_data:/var/lib/serenedb
     mem_limit: ${MEM_LIMIT}
@@ -149,8 +139,6 @@ services:
       - ./oceanbase/conf:/root/.obd/cluster
       - ./oceanbase/init.d:/root/boot/init.d
       - ./oceanbase-entrypoint.sh:/root/boot/ragflow-oceanbase-entrypoint.sh:ro
-    ports:
-      - ${OCEANBASE_PORT:-2881}:2881
     env_file: .env
     environment:
       - MODE=normal
@@ -176,8 +164,6 @@ services:
       # SeekDB 1.4+ stores data in /var/lib/seekdb.
       # For older 1.3.x images, change the container path to /var/lib/oceanbase.
       - ./seekdb:/var/lib/seekdb
-    ports:
-      - ${SEEKDB_PORT:-2881}:2881
     env_file: .env
     environment:
       - ROOT_PASSWORD=${SEEKDB_PASSWORD:-infini_rag_flow}
@@ -260,12 +246,8 @@ services:
       # identifiers to lowercase so those views resolve; without it Vastbase
       # keeps the written case and every probe fails.
       - OTHER_PG_CONF=lower_case_table_names=1
-    # Bind the published port to loopback by default: the database ships
-    # default credentials, and RAGFlow reaches it over the shared `ragflow`
-    # network. Remote access is an explicit opt-in through VB_BIND_ADDR
-    # (e.g. 0.0.0.0 or a specific interface IP) in docker/.env.
-    ports:
-      - ${VB_BIND_ADDR:-127.0.0.1}:${VB_PORT:-5432}:5432
+    # Kept internal to the shared `ragflow` Compose network by default.
+    # For local host access, layer docker-compose-dev.yml on top of this file.
     volumes:
       - vastbase_data:/home/vastbase/data
       - ./vastbase/init:/docker-entrypoint-initdb.d
@@ -290,10 +272,9 @@ services:
       - sandbox
     image: ${SANDBOX_EXECUTOR_MANAGER_IMAGE-infiniflow/sandbox-executor-manager:latest}
     privileged: true
-    # Bind to loopback only: the /run endpoint executes arbitrary sandboxed
-    # code. RAGFlow reaches this service over the shared `ragflow` network.
-    ports:
-      - 127.0.0.1:${SANDBOX_EXECUTOR_MANAGER_PORT:-9385}:9385
+    # Kept internal to the shared `ragflow` Compose network by default because
+    # /run executes arbitrary sandboxed code. For local host access, layer
+    # docker-compose-dev.yml on top of this file.
     env_file: .env
     ulimits:
       nofile:
@@ -379,8 +360,6 @@ services:
       - --innodb-io-capacity=2000
       - --innodb-io-capacity-max=4000
       - --innodb-redo-log-capacity=1G
-    ports:
-      - ${MYSQL_PORT}:3306
     volumes:
       - mysql_data:/var/lib/mysql
       - ./init.sql:/data/application/init.sql
@@ -402,9 +381,6 @@ services:
         soft: 65536
         hard: 65536
     command: ["server", "--console-address", ":9001", "/data"]
-    ports:
-      - ${MINIO_PORT}:9000
-      - ${MINIO_CONSOLE_PORT}:9001
     env_file: .env
     environment:
       - MINIO_ROOT_USER=${MINIO_USER}
@@ -442,17 +418,10 @@ services:
       nofile:
         soft: 65536
         hard: 65536
-    # Publish the Kvrocks port so a host-run Go binary (e.g. ./bin/ragflow_server
-    # --ingestor) can reach it. The host-facing port uses KVROCKS_PORT (default 6379
-    # locally, so a local host binary connects to localhost:6379). In CI the port is
-    # offset per job (KVROCKS_PORT = 6381 + PORT_OFFSET, reserved alongside the other
-    # CI ports) so concurrent test runs on a shared runner do not clash, and it stays
-    # distinct from REDIS_PORT (used by the Valkey `redis` service that the Python
-    # deployment still runs next to Kvrocks). The container port (right side) stays
-    # 6379, and the Go services reach `kvrocks:6379` inside the docker network
-    # regardless of the host mapping (KVROCKS_PORT stays 6379, set by the Go overlay).
-    ports:
-      - "${KVROCKS_PORT:-6379}:6379"
+    # Kept internal to the shared `ragflow` Compose network by default; Go
+    # services in Compose reach `kvrocks:6379` directly. For host-run local
+    # development or CI host-bridge tests, layer docker-compose-dev.yml to
+    # publish `${KVROCKS_PORT:-6379}:6379` on loopback (or DEV_BIND_ADDR).
     volumes:
       - kvrocks_data:/var/lib/kvrocks
       - ./kvrocks-entrypoint.sh:/etc/kvrocks/entrypoint.sh:ro
@@ -476,10 +445,6 @@ services:
       nofile:
         soft: 65536
         hard: 65536
-    ports:
-      - ${JAEGER_OTLP_GRPC_PORT:-4317}:4317
-      - ${JAEGER_OTLP_HTTP_PORT:-4318}:4318
-      - ${JAEGER_UI_PORT:-16686}:16686
     env_file: .env
     environment:
       - COLLECTOR_OTLP_ENABLED=true
@@ -494,9 +459,6 @@ services:
       nofile:
         soft: 65536
         hard: 65536
-    ports:
-      - ${NATS_PORT:-4222}:4222
-      - ${NATS_MONITORING_PORT:-8222}:8222
     volumes:
       - nats_data:/data
     command: -js -sd /data --http_port 8222
@@ -520,8 +482,6 @@ services:
       nofile:
         soft: 65536
         hard: 65536
-    ports:
-      - ${TEI_PORT-6380}:80
     env_file: .env
     networks:
       - ragflow
@@ -538,8 +498,6 @@ services:
       nofile:
         soft: 65536
         hard: 65536
-    ports:
-      - ${TEI_PORT-6380}:80
     env_file: .env
     networks:
       - ragflow
@@ -562,8 +520,6 @@ services:
       nofile:
         soft: 65536
         hard: 65536
-    ports:
-      - ${KIBANA_PORT-5601}:5601
     env_file: .env
     volumes:
       - kibana_data:/usr/share/kibana/data
@@ -587,9 +543,6 @@ services:
     volumes:
       - clickhouse_data:/var/lib/clickhouse
       - ./init-clickhouse.sql:/docker-entrypoint-initdb.d/init.sql
-    ports:
-      - ${CLICKHOUSE_TCP_PORT:-9900}:9000
-      - ${CLICKHOUSE_HTTP_PORT:-8123}:8123
     env_file: .env
     environment:
       - CLICKHOUSE_USER=${CLICKHOUSE_USER:-ragflow}

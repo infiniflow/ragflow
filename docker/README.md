@@ -26,9 +26,11 @@ ports on the RAGFlow container.
 ## 🐳 Docker Compose
 
 - **docker-compose.yml**
-  Starts the Go RAGFlow container together with the selected dependencies.
+  Starts the Go RAGFlow container together with the selected dependencies. Publishes the public Nginx application ports (`80`/`443`) and keeps administrative access (`8081` for the Admin UI, `9381` for the Admin API/CLI) separated and bound to `127.0.0.1` by default.
 - **docker-compose-base.yml**
-  Defines the dependency services. The default Go profile uses Elasticsearch, MySQL, MinIO, Kvrocks, NATS, and ClickHouse. Other document engines and metadata databases are selected through `.env`.
+  Defines the dependency services on the internal `ragflow` Compose network with no host-published ports by default. The default Go profile uses Elasticsearch, MySQL, MinIO, Kvrocks, NATS, and ClickHouse. Other document engines and metadata databases are selected through `.env`.
+- **docker-compose-dev.yml**
+  Opt-in Compose override that publishes backing service ports to `127.0.0.1` (overridable via `DEV_BIND_ADDR` or `VB_BIND_ADDR`) for local host-run development.
 
 > **Note:** `docker-compose-macos.yml` are not the Go deployment entry points. Use `docker-compose.yml` on a Linux x86-64 host; macOS is temporarily not supported by the Go backend.
 
@@ -36,12 +38,11 @@ ports on the RAGFlow container.
 
 Run the Go release deployment from the repository checkout:
 
-Before first startup, replace `ADMIN_DEFAULT_PASSWORD` in `docker/.env` with a
-deployment-specific secret if the Admin Service can be reached by other hosts.
-The checked-in value is `admin`, and Docker publishes the Admin port `9381` on
-the host by default. Restrict access to that port to trusted administrators.
-The password setting is used only when the first superuser is created; changing
-it later does not change an existing account's password.
+By default:
+- Backing services (MySQL, Elasticsearch, MinIO, Kvrocks, NATS, and optional engines) stay strictly on the internal `ragflow` Compose network and publish no host ports.
+- Application traffic is served through Nginx on `SVR_WEB_HTTP_PORT` (default `80`) and `SVR_WEB_HTTPS_PORT` (default `443`); `/admin` and `/api/v1/admin` are denied (`403`) on those public listeners.
+- Administrative access is separated onto dedicated loopback-bound ports: the Admin UI on `http://127.0.0.1:8081/admin` (`ADMIN_WEB_HTTP_PORT`) and the Admin API/CLI on `127.0.0.1:9381` (`ADMIN_SVR_HTTP_PORT`). Use SSH port forwarding or set `ADMIN_BIND_ADDR` to a trusted management interface if remote admin access is needed.
+- `ADMIN_DEFAULT_PASSWORD` is unset in `docker/.env`. On first startup (when no superuser exists), RAGFlow generates a random one-time password and writes it with mode `0600` to `docker/ragflow-logs/admin_bootstrap_password.txt`, or you can set a deployment-specific `ADMIN_DEFAULT_PASSWORD` (or `DEFAULT_SUPERUSER_PASSWORD`) before first startup. Existing administrator credentials are preserved on restarts and upgrades.
 
 ```bash
 # Enter the Docker deployment directory.
@@ -73,6 +74,19 @@ curl -f http://localhost/api/v1/system/healthz
 ```
 
 If `SVR_WEB_HTTP_PORT` is not `80`, append the configured port to the URL. In the RAGFlow open-source 1.0 release, DeepDoc layout analysis, OCR, and table recognition use CPU inference.
+
+### Opt-in host access for local development
+
+Backing services stay internal to the `ragflow` Compose network in default deployments. When running `./bin/ragflow_server` directly on the host or debugging backing services locally, layer `docker-compose-dev.yml` onto `docker-compose-base.yml`:
+
+```bash
+docker compose --env-file docker/.env \
+  -f docker/docker-compose-base.yml \
+  -f docker/docker-compose-dev.yml \
+  up -d --wait es01 mysql minio nats kvrocks clickhouse
+```
+
+`docker-compose-dev.yml` binds all published backing-service ports to `127.0.0.1` by default. Set `DEV_BIND_ADDR` (or `VB_BIND_ADDR` for Vastbase) only when intentional non-loopback host access is required.
 
 ## 🐬 Docker environment variables
 
@@ -157,12 +171,20 @@ The Go services use NATS JetStream for ingestion, synchronization, memory, and k
 
 ### RAGFlow
 
-- `SVR_HTTP_PORT`
-  The target Go API port published by Compose. Defaults to `9380`; Nginx proxies normal web API requests to this service.
-- `ADMIN_SVR_HTTP_PORT`
-  The target Go Admin port published by Compose. Defaults to `9381`.
 - `SVR_WEB_HTTP_PORT`, `SVR_WEB_HTTPS_PORT`
-  The public Nginx ports. Defaults to `80` and `443`.
+  The public Nginx application ports (Web UI and `/api/v1`). Defaults to `80` and `443`. Administrative paths (`/admin`, `/api/v1/admin`) return `403` on these listeners.
+- `ADMIN_BIND_ADDR`
+  Host interface address bound for the Admin UI (`ADMIN_WEB_HTTP_PORT`) and Admin API (`ADMIN_SVR_HTTP_PORT`). Defaults to `127.0.0.1`. Set to a specific trusted management interface IP only when remote administrative access is required.
+- `ADMIN_WEB_HTTP_PORT`
+  Dedicated Nginx Admin UI port published on `ADMIN_BIND_ADDR`. Defaults to `8081` (`http://127.0.0.1:8081/admin`).
+- `ADMIN_SVR_HTTP_PORT`
+  Go Admin REST API / CLI port published on `ADMIN_BIND_ADDR`. Defaults to `9381`.
+- `ADMIN_DEFAULT_PASSWORD`
+  Optional initial password for the first superuser (`admin@ragflow.io`). Unset by default so first startup generates a random password written once to `docker/ragflow-logs/admin_bootstrap_password.txt` (mode `0600`). Changing it later does not reset an existing superuser's password.
+- `SVR_HTTP_PORT`
+  Optional direct Go API port (not published by default; normal browser and API traffic should use Nginx on `SVR_WEB_HTTP_PORT`/`SVR_WEB_HTTPS_PORT`). Defaults to `9380`.
+- `DEV_BIND_ADDR`
+  Host bind address used by the opt-in `docker-compose-dev.yml` override for backing service ports. Defaults to `127.0.0.1`.
 - `RAGFLOW_IMAGE`
   The Go Docker image used by `docker-compose.yml`. Use an official Go image tag documented in its release notes, or use the locally built `ragflow:go-local` tag. The RAGFlow Docker image does not include embedding models.
 - `RAGFLOW_CONNECTOR_KEY`

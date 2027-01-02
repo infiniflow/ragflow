@@ -274,9 +274,9 @@ On Linux, an insufficient `vm.max_map_count` value is a common cause. Check the 
 
 The Go API returns HTTP 404 with `Not Found: <path>` when a request does not match a route. Your URL may point to the wrong service.
 
-For normal UI and API access, use `http://<IP_OF_YOUR_MACHINE>` when `SVR_WEB_HTTP_PORT` is 80, or include the configured web port. Nginx forwards API traffic to the Go API on internal port `9380` and Admin traffic to internal port `9381`.
+For normal UI and API access, use `http://<IP_OF_YOUR_MACHINE>` when `SVR_WEB_HTTP_PORT` is 80, or include the configured web port. Nginx forwards application API traffic (`/api/v1`) to the Go API on internal port `9380` and denies `/admin` and `/api/v1/admin` on the public application listener.
 
-The Go Compose deployment uses `SVR_HTTP_PORT` and `ADMIN_SVR_HTTP_PORT` for the directly published API and Admin host ports. For normal browser and API access, prefer the Nginx web port.
+Administrative access is separated onto dedicated loopback-bound ports by default: `http://127.0.0.1:8081/admin` (`ADMIN_WEB_HTTP_PORT`) for the Admin UI and `127.0.0.1:9381` (`ADMIN_SVR_HTTP_PORT`) for the Admin REST API / CLI. The direct Go API port (`SVR_HTTP_PORT`) is not published by default.
 
 ---
 

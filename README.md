@@ -271,7 +271,10 @@ For document-engine changes, configuration updates, restarting services, and ret
 
    ```bash
    sudo sysctl -w vm.max_map_count=262144
-   docker compose --env-file docker/.env -f docker/docker-compose-base.yml up -d --wait es01 mysql minio nats kvrocks
+   docker compose --env-file docker/.env \
+     -f docker/docker-compose-base.yml \
+     -f docker/docker-compose-dev.yml \
+     up -d --wait es01 mysql minio nats kvrocks
    ```
 
 5. Start RAGFlow:
