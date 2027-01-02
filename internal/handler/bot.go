@@ -26,6 +26,7 @@ import (
 
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/common"
+	"ragflow/internal/permission"
 	"ragflow/internal/service"
 )
 
@@ -70,6 +71,10 @@ func (h *BotHandler) ChatbotInfo(c *gin.Context) {
 		common.RespondError(c, common.CodeArgumentError, "`dialog_id` is required.")
 		return
 	}
+	if !boundTokenAllowsResource(c, permission.ResourceKindChat, dialogID) {
+		common.RespondError(c, common.CodeUnauthorized, "API token is not authorized for this chatbot.")
+		return
+	}
 	title, avatar, prologue, llmID, hasWebSearch, ec, err := h.botService.ChatbotInfo(
 		c.Request.Context(), dialogID)
 	if err != nil {
@@ -98,6 +103,10 @@ func (h *BotHandler) AgentbotInputs(c *gin.Context) {
 	agentID := c.Param("agent_id")
 	if agentID == "" {
 		common.RespondError(c, common.CodeArgumentError, "`agent_id` is required.")
+		return
+	}
+	if !boundTokenAllowsResource(c, permission.ResourceKindCanvas, agentID) {
+		common.RespondError(c, common.CodeUnauthorized, "API token is not authorized for this agent.")
 		return
 	}
 	title, avatar, prologue, mode, inputs, ec, err := h.botService.AgentbotInputs(
@@ -139,6 +148,10 @@ func (h *BotHandler) AgentbotCompletion(c *gin.Context) {
 	agentID := c.Param("agent_id")
 	if agentID == "" {
 		common.RespondError(c, common.CodeArgumentError, "`agent_id` is required.")
+		return
+	}
+	if !boundTokenAllowsResource(c, permission.ResourceKindCanvas, agentID) {
+		common.RespondError(c, common.CodeUnauthorized, "API token is not authorized for this agent.")
 		return
 	}
 	var body service.AgentbotCompletionRequest
@@ -192,7 +205,7 @@ func (h *BotHandler) AgentbotCompletion(c *gin.Context) {
 
 func (h *BotHandler) ChatbotPrediction(c *gin.Context) {
 	markPublicExecution(c)
-	if id := c.GetString("agent_id"); id != "" && id != c.Param("dialog_id") {
+	if !boundTokenAllowsResource(c, permission.ResourceKindChat, c.Param("dialog_id")) {
 		common.RespondError(c, common.CodeUnauthorized, "Turn unavailable")
 		return
 	}
@@ -217,6 +230,10 @@ func (h *BotHandler) ChatbotCompletion(c *gin.Context) {
 	dialogID := c.Param("dialog_id")
 	if dialogID == "" {
 		common.RespondError(c, common.CodeArgumentError, "`dialog_id` is required.")
+		return
+	}
+	if !boundTokenAllowsResource(c, permission.ResourceKindChat, dialogID) {
+		common.RespondError(c, common.CodeUnauthorized, "API token is not authorized for this chatbot.")
 		return
 	}
 	var body service.ChatbotCompletionRequest
@@ -280,12 +297,9 @@ func (h *BotHandler) GetAgentbotLogs(c *gin.Context) {
 	// A beta token with DialogID is restricted to that agent. Tokens without
 	// DialogID remain tenant-scoped and are checked by AgentbotLogs through
 	// the existing Canvas access guard.
-	if boundAgentID, ok := c.Get("agent_id"); ok {
-		boundAgentIDStr, ok := boundAgentID.(string)
-		if ok && boundAgentIDStr != "" && boundAgentIDStr != agentIDStr {
-			common.RespondError(c, common.CodeUnauthorized, "API token is not authorized for this agent.")
-			return
-		}
+	if !boundTokenAllowsResource(c, permission.ResourceKindCanvas, agentIDStr) {
+		common.RespondError(c, common.CodeUnauthorized, "API token is not authorized for this agent.")
+		return
 	}
 	data, ec, err := h.botService.AgentbotLogs(c.Request.Context(), agentIDStr, messageID)
 	if err != nil {

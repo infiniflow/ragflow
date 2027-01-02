@@ -25,6 +25,7 @@ import (
 	"ragflow/internal/permission"
 	"ragflow/internal/service"
 	"ragflow/internal/service/billing"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -94,5 +95,29 @@ func setAuthIdentity(c *gin.Context, identity *service.AuthIdentity) {
 	c.Set("user", identity.User)
 	c.Set("user_id", identity.User.ID)
 	c.Set("tenant_id", identity.TenantID)
-	c.Request = c.Request.WithContext(permission.WithRequestCache(permission.WithIdentity(c.Request.Context(), identity.User.ID, identity.TenantID)))
+	ctx := permission.WithIdentity(c.Request.Context(), identity.User.ID, identity.TenantID)
+	if identity.APIToken != nil && identity.APIToken.DialogID != nil {
+		if dialogID := strings.TrimSpace(*identity.APIToken.DialogID); dialogID != "" {
+			source := ""
+			if identity.APIToken.Source != nil {
+				source = strings.TrimSpace(*identity.APIToken.Source)
+			}
+			ctx = permission.WithTokenScope(ctx, permission.TokenScope{
+				ResourceID: dialogID,
+				Source:     source,
+			})
+			c.Set("agent_id", dialogID)
+		}
+	}
+	c.Request = c.Request.WithContext(permission.WithRequestCache(ctx))
+}
+
+func boundTokenAllowsResource(c *gin.Context, kind permission.ResourceKind, resourceID string) bool {
+	if scope, ok := permission.TokenScopeFromContext(c.Request.Context()); ok {
+		return scope.AllowsResource(kind, resourceID)
+	}
+	if boundID := strings.TrimSpace(c.GetString("agent_id")); boundID != "" {
+		return resourceID != "" && boundID == resourceID
+	}
+	return true
 }

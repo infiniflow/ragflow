@@ -758,6 +758,9 @@ func referenceOrEmpty(ref map[string]any) map[string]any {
 }
 
 func (s *BotService) authorizeChatbot(ctx context.Context, dialogID string) (context.Context, *entity.Chat, common.ErrorCode, error) {
+	if scope, ok := permission.TokenScopeFromContext(ctx); ok && !scope.AllowsResource(permission.ResourceKindChat, dialogID) {
+		return ctx, nil, common.CodeUnauthorized, errors.New("API token is not authorized for this chatbot.")
+	}
 	// 1. Authorize and load the dialog before touching session state.
 	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: dialogID}, permission.OperationRun); err != nil {
 		code, normalizedErr := permissionresponse.NormalizeHidden(err)

@@ -145,6 +145,10 @@ func (h *SearchBotHandler) Handle(c *gin.Context) {
 		common.RespondError(c, common.CodeArgumentError, "question is required")
 		return
 	}
+	if !boundTokenAllowsResource(c, permission.ResourceKindSearchApp, strings.TrimSpace(req.SearchID)) {
+		common.RespondError(c, common.CodeUnauthorized, "API token is not authorized for this search app.")
+		return
+	}
 
 	questions, err := service.GenerateRelatedQuestions(ctx, req.Question, req.SearchID, h.searchSvc, h.modelFactory)
 	if err != nil {
@@ -177,8 +181,14 @@ func (h *SearchBotHandler) RetrievalTest(c *gin.Context) {
 		return
 	}
 
+	searchID := ""
 	if req.SearchID != nil {
+		searchID = strings.TrimSpace(*req.SearchID)
 		common.SetOperationResource(c, "search_id", *req.SearchID)
+	}
+	if !boundTokenAllowsResource(c, permission.ResourceKindSearchApp, searchID) {
+		common.RespondError(c, common.CodeUnauthorized, "API token is not authorized for this search app.")
+		return
 	}
 
 	// Filter out empty strings from KbIDs before validation.
@@ -259,6 +269,10 @@ func (h *SearchBotHandler) Ask(c *gin.Context) {
 	}
 
 	common.SetOperationResource(c, "search_id", req.SearchID)
+	if !boundTokenAllowsResource(c, permission.ResourceKindSearchApp, strings.TrimSpace(req.SearchID)) {
+		common.RespondError(c, common.CodeUnauthorized, "API token is not authorized for this search app.")
+		return
+	}
 
 	question, err := service.ResolveCompletionQuestion(req.Question, req.Query, req.Messages)
 	if err != nil {
@@ -401,6 +415,10 @@ func (h *SearchBotHandler) MindMap(c *gin.Context) {
 	}
 
 	common.SetOperationResource(c, "search_id", req.SearchID)
+	if !boundTokenAllowsResource(c, permission.ResourceKindSearchApp, strings.TrimSpace(req.SearchID)) {
+		common.RespondError(c, common.CodeUnauthorized, "API token is not authorized for this search app.")
+		return
+	}
 
 	filtered := make(common.StringSlice, 0, len(req.KbIDs))
 	for _, id := range req.KbIDs {
@@ -492,6 +510,10 @@ func (h *SearchBotHandler) SearchBotDetail(c *gin.Context) {
 	c.Request = c.Request.WithContext(permission.WithPublicExecution(c.Request.Context()))
 	ctx = c.Request.Context()
 	c.Set("auth_via_beta_token", true)
+	if !boundTokenAllowsResource(c, permission.ResourceKindSearchApp, searchID) {
+		common.RespondError(c, common.CodeUnauthorized, "API token is not authorized for this search app.")
+		return
+	}
 	if h.searchSvc == nil {
 		jsonInternalError(c, fmt.Errorf("search service not configured"))
 		return

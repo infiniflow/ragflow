@@ -356,3 +356,62 @@ func TestExtractComponentRejectsMalformedObjWithFlatName(t *testing.T) {
 		t.Fatalf("err = %v, want ErrMalformedDSL", err)
 	}
 }
+
+func TestExtractReferencedDatasetIDs(t *testing.T) {
+	if got := ExtractReferencedDatasetIDs(nil); len(got) != 0 {
+		t.Fatalf("ExtractReferencedDatasetIDs(nil) = %v, want empty", got)
+	}
+
+	canvas := map[string]any{
+		"components": map[string]any{
+			"Retrieval:1": map[string]any{
+				"obj": map[string]any{
+					"component_name": "Retrieval",
+					"params": map[string]any{
+						"kb_ids": []any{"kb-1", " kb-2 ", ""},
+					},
+				},
+			},
+			"Agent:parent": map[string]any{
+				"obj": map[string]any{
+					"component_name": "Agent",
+					"params": map[string]any{
+						"tools": []any{
+							map[string]any{
+								"component_name": "Retrieval",
+								"params": map[string]any{
+									"kb_ids":      []any{"kb-2", "kb-3"},
+									"dataset_ids": []string{"kb-4"},
+								},
+							},
+							map[string]any{
+								"component_name": "Agent",
+								"params": map[string]any{
+									"tools": []any{
+										map[string]any{
+											"component_name": "Retrieval",
+											"params": map[string]any{
+												"dataset_ids": "kb-5",
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	got := ExtractReferencedDatasetIDs(canvas)
+	want := map[string]bool{"kb-1": true, "kb-2": true, "kb-3": true, "kb-4": true, "kb-5": true}
+	if len(got) != len(want) {
+		t.Fatalf("ExtractReferencedDatasetIDs() = %v, want %d unique IDs", got, len(want))
+	}
+	for _, id := range got {
+		if !want[id] {
+			t.Fatalf("unexpected dataset ID %q in %v", id, got)
+		}
+	}
+}
