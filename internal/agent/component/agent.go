@@ -383,14 +383,14 @@ func (m *roundLimitedChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolC
 }
 
 // withSwappedModel returns a copy carrying a new underlying member model
-// while preserving round accounting and retry configuration. Group failover
-// uses it to rebind a freshly resolved member without resetting the
-// tool-call budget the limiter has already spent.
-func (m *roundLimitedChatModel) withSwappedModel(inner model.ToolCallingChatModel, modelName string) *roundLimitedChatModel {
+// while preserving retry configuration and using the supplied remaining
+// tool-call round budget. Group failover uses it to rebind a freshly resolved
+// member without letting failed attempts consume a round.
+func (m *roundLimitedChatModel) withSwappedModel(inner model.ToolCallingChatModel, modelName string, remaining int) *roundLimitedChatModel {
 	return &roundLimitedChatModel{
 		ToolCallingChatModel: inner,
 		modelName:            modelName,
-		remaining:            m.remaining,
+		remaining:            remaining,
 		maxRetries:           m.maxRetries,
 		initialDelay:         m.initialDelay,
 		contextLength:        m.contextLength,
@@ -403,7 +403,6 @@ func (m *roundLimitedChatModel) roundOptions(opts []model.Option) []model.Option
 	if m.remaining <= 0 {
 		opts = append(opts, model.WithToolChoice(schema.ToolChoiceForbidden))
 	}
-	m.remaining--
 	return opts
 }
 
@@ -424,6 +423,7 @@ func (m *roundLimitedChatModel) Generate(ctx context.Context, input []*schema.Me
 	if err != nil {
 		return nil, err
 	}
+	m.remaining--
 	return response, nil
 }
 
@@ -434,7 +434,12 @@ func (m *roundLimitedChatModel) Stream(ctx context.Context, input []*schema.Mess
 		return nil, fitErr
 	}
 	opts = m.roundOptions(opts)
-	return retryChatModelStream(ctx, m.modelForObservation(ctx), input, opts, m.maxRetries, m.initialDelay)
+	stream, err := retryChatModelStream(ctx, m.modelForObservation(ctx), input, opts, m.maxRetries, m.initialDelay)
+	if err != nil {
+		return nil, err
+	}
+	m.remaining--
+	return stream, nil
 }
 
 // modelForObservation preserves the original model path when no Agent sink is installed.

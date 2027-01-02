@@ -201,28 +201,34 @@ func newGroupFailoverChatModel(
 	return &groupFailoverChatModel{inner: inner, currentID: currentID, group: group, build: build}
 }
 
-// memberID reports the tenant-model ID of the member a new invocation would
-// use.
-func (w *groupFailoverChatModel) memberID() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.currentID
+type groupFailoverMember struct {
+	model model.ToolCallingChatModel
+	id    string
 }
 
-func (w *groupFailoverChatModel) current() model.ToolCallingChatModel {
+func roundBudget(m model.ToolCallingChatModel) (int, bool) {
+	if limiter, ok := m.(*roundLimitedChatModel); ok {
+		return limiter.remaining, true
+	}
+	return 0, false
+}
+
+// currentMember atomically snapshots the active model and its tenant-model ID.
+func (w *groupFailoverChatModel) currentMember() groupFailoverMember {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.inner
+	return groupFailoverMember{model: w.inner, id: w.currentID}
 }
 
 func (w *groupFailoverChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingChatModel, error) {
-	bound, err := w.current().WithTools(tools)
+	snap := w.currentMember()
+	bound, err := snap.model.WithTools(tools)
 	if err != nil {
 		return nil, err
 	}
 	return &groupFailoverChatModel{
 		inner:     bound,
-		currentID: w.currentID,
+		currentID: snap.id,
 		group:     w.group,
 		build:     w.build,
 		tools:     tools,
@@ -240,32 +246,40 @@ func failoverCanRetry(err error) bool {
 }
 
 func (w *groupFailoverChatModel) Generate(ctx context.Context, input []*schema.Message, opts ...model.Option) (*schema.Message, error) {
+	snap := w.currentMember()
+	initialRemaining, hasBudget := roundBudget(snap.model)
 	var msg *schema.Message
 	err := dao.InvokeWithGroupFailover(ctx, w.group.db, w.group.tenantID, entity.ModelTypeChat, w.group.modelRef,
-		func(context.Context) (model.ToolCallingChatModel, error) { return w.current(), nil },
-		func(ctx context.Context) (model.ToolCallingChatModel, error) { return w.rebuildMember(ctx) },
-		func(ctx context.Context, member model.ToolCallingChatModel) error {
+		func(context.Context) (groupFailoverMember, error) { return snap, nil },
+		func(ctx context.Context) (groupFailoverMember, error) {
+			return w.rebuildMember(ctx, initialRemaining, hasBudget)
+		},
+		func(ctx context.Context, member groupFailoverMember) error {
 			var gerr error
-			msg, gerr = member.Generate(ctx, input, opts...)
+			msg, gerr = member.model.Generate(ctx, input, opts...)
 			return gerr
 		},
-		func(model.ToolCallingChatModel) string { return w.memberID() },
+		func(member groupFailoverMember) string { return member.id },
 		failoverCanRetry)
 	return msg, err
 }
 
 func (w *groupFailoverChatModel) Stream(ctx context.Context, input []*schema.Message, opts ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	snap := w.currentMember()
+	initialRemaining, hasBudget := roundBudget(snap.model)
 	reader, writer := schema.Pipe[*schema.Message](1)
 	go func() {
 		defer writer.Close()
 		delivered := false
 		err := dao.InvokeWithGroupFailover(ctx, w.group.db, w.group.tenantID, entity.ModelTypeChat, w.group.modelRef,
-			func(context.Context) (model.ToolCallingChatModel, error) { return w.current(), nil },
-			func(ctx context.Context) (model.ToolCallingChatModel, error) { return w.rebuildMember(ctx) },
-			func(ctx context.Context, member model.ToolCallingChatModel) error {
-				return w.copyModelStream(ctx, member, input, writer, &delivered, opts)
+			func(context.Context) (groupFailoverMember, error) { return snap, nil },
+			func(ctx context.Context) (groupFailoverMember, error) {
+				return w.rebuildMember(ctx, initialRemaining, hasBudget)
 			},
-			func(model.ToolCallingChatModel) string { return w.memberID() },
+			func(ctx context.Context, member groupFailoverMember) error {
+				return w.copyModelStream(ctx, member.model, input, writer, &delivered, opts)
+			},
+			func(member groupFailoverMember) string { return member.id },
 			func(err error) bool { return !delivered && ctx.Err() == nil && failoverCanRetry(err) },
 		)
 		if err != nil {
@@ -314,31 +328,35 @@ func (w *groupFailoverChatModel) copyModelStream(
 
 // rebuildMember re-resolves the group reference after a flip and builds the
 // next member's chat model, re-binding the tools the ReAct agent applied to
-// the previous member. Round accounting and retry configuration are carried
-// over via withSwappedModel when the current member sits behind the round
-// limiter.
-func (w *groupFailoverChatModel) rebuildMember(ctx context.Context) (model.ToolCallingChatModel, error) {
+// the previous member. Retry configuration is carried over via withSwappedModel
+// when the current member sits behind the round limiter, using the caller's
+// pre-turn remaining budget so failed attempts never consume a round.
+func (w *groupFailoverChatModel) rebuildMember(ctx context.Context, remaining int, hasBudget bool) (groupFailoverMember, error) {
 	modelName, driver, apiKey, baseURL, memberID, err := resolveChatModelRef(ctx, w.group.db, w.group.modelRef, w.group.driver, w.group.apiKey, w.group.baseURL)
 	if err != nil {
-		return nil, err
+		return groupFailoverMember{}, err
 	}
 	member, err := w.build(ctx, driver, modelName, apiKey, baseURL)
 	if err != nil {
-		return nil, fmt.Errorf("build failover model: %w", err)
+		return groupFailoverMember{}, fmt.Errorf("build failover model: %w", err)
 	}
 	if w.tools != nil {
 		bound, err := member.WithTools(w.tools)
 		if err != nil {
-			return nil, fmt.Errorf("bind tools on failover model: %w", err)
+			return groupFailoverMember{}, fmt.Errorf("bind tools on failover model: %w", err)
 		}
 		member = bound
 	}
-	if limiter, ok := w.current().(*roundLimitedChatModel); ok {
-		member = limiter.withSwappedModel(member, modelName)
+	if limiter, ok := w.currentMember().model.(*roundLimitedChatModel); ok {
+		budget := limiter.remaining
+		if hasBudget {
+			budget = remaining
+		}
+		member = limiter.withSwappedModel(member, modelName, budget)
 	}
 	w.mu.Lock()
 	w.inner = member
 	w.currentID = memberID
 	w.mu.Unlock()
-	return member, nil
+	return groupFailoverMember{model: member, id: memberID}, nil
 }
