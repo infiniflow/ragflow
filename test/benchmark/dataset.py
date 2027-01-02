@@ -106,6 +106,48 @@ def list_documents(client: HttpClient, dataset_id: str, params: Optional[Dict[st
     return res.get("data", {})
 
 
+_INGESTION_DONE_STATES = {"COMPLETED"}
+_INGESTION_ERROR_STATES = {"FAILED", "STOPPED"}
+_LEGACY_RUN_DONE_STATES = {"DONE"}
+_LEGACY_RUN_ERROR_STATES = {"FAIL", "CANCEL"}
+_DOCUMENT_LIST_PAGE_SIZE = 100
+
+
+def _document_parse_state(doc: dict[str, Any]) -> str:
+    ingestion_status = doc.get("ingestion_status")
+    if isinstance(ingestion_status, str) and ingestion_status.strip():
+        status = ingestion_status.strip().upper()
+        if status in _INGESTION_DONE_STATES:
+            return "DONE"
+        if status in _INGESTION_ERROR_STATES:
+            return status
+        return "RUNNING"
+
+    run_status = doc.get("run")
+    if isinstance(run_status, str) and run_status.strip():
+        status = run_status.strip().upper()
+        if status in _LEGACY_RUN_DONE_STATES:
+            return "DONE"
+        if status in _LEGACY_RUN_ERROR_STATES:
+            return status
+    return "RUNNING"
+
+
+def _iter_dataset_documents(client: HttpClient, dataset_id: str) -> Iterable[dict[str, Any]]:
+    page = 1
+    while True:
+        data = list_documents(client, dataset_id, params={"page": page, "page_size": _DOCUMENT_LIST_PAGE_SIZE})
+        docs = data.get("docs") or []
+        yield from docs
+        total = data.get("total")
+        if isinstance(total, int) and not isinstance(total, bool):
+            if page * _DOCUMENT_LIST_PAGE_SIZE >= total:
+                return
+        elif len(docs) < _DOCUMENT_LIST_PAGE_SIZE:
+            return
+        page += 1
+
+
 def wait_for_parse_done(
     client: HttpClient,
     dataset_id: str,
@@ -115,21 +157,45 @@ def wait_for_parse_done(
 ) -> None:
     import time
 
+    target_ids = list(dict.fromkeys(document_ids or []))
+    pending_ids = set(target_ids)
     start = time.monotonic()
     while True:
-        data = list_documents(client, dataset_id)
-        docs = data.get("docs", [])
-        target_ids = set(document_ids or [])
-        all_done = True
-        for doc in docs:
-            if target_ids and doc.get("id") not in target_ids:
-                continue
-            if doc.get("run") != "DONE":
+        if target_ids:
+            remaining = [doc_id for doc_id in target_ids if doc_id in pending_ids]
+            for offset in range(0, len(remaining), _DOCUMENT_LIST_PAGE_SIZE):
+                batch = remaining[offset : offset + _DOCUMENT_LIST_PAGE_SIZE]
+                data = list_documents(
+                    client,
+                    dataset_id,
+                    params={"ids": batch, "page": 1, "page_size": len(batch)},
+                )
+                for doc in data.get("docs") or []:
+                    doc_id = doc.get("id")
+                    if doc_id not in pending_ids:
+                        continue
+                    state = _document_parse_state(doc)
+                    if state == "DONE":
+                        pending_ids.discard(doc_id)
+                    elif state != "RUNNING":
+                        raise DatasetError(f"Document {doc_id} parsing ended with status {state}")
+            if not pending_ids:
+                return
+        else:
+            all_done = True
+            for doc in _iter_dataset_documents(client, dataset_id):
+                state = _document_parse_state(doc)
+                if state == "DONE":
+                    continue
+                if state != "RUNNING":
+                    raise DatasetError(f"Document {doc.get('id')} parsing ended with status {state}")
                 all_done = False
-                break
-        if all_done:
-            return
+            if all_done:
+                return
         if time.monotonic() - start > timeout:
+            if pending_ids:
+                missing = ", ".join(sorted(pending_ids))
+                raise DatasetError(f"Document parsing timeout (pending: {missing})")
             raise DatasetError("Document parsing timeout")
         time.sleep(max(interval, 0.1))
 
