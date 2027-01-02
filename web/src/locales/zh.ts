@@ -4102,6 +4102,13 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       specStreamExtractUrl: '网页地址',
       specStreamExtractUrlTip:
         '要读取页面或文档的完整 HTTP 或 HTTPS 地址。作为智能体工具时，由智能体提供地址。',
+      contextDevExtract: 'Context.dev 网页读取',
+      contextDevExtractDescription:
+        '将单个公开网页的网址发送至 Context.dev，提取 Markdown 正文。需要 API 密钥。',
+      contextDevApiKeyTip: '请输入 Context.dev API 密钥',
+      contextDevExtractUrl: '网页地址',
+      contextDevExtractUrlTip:
+        '要读取的公开网页的完整 HTTP 或 HTTPS 地址。作为智能体工具时，由智能体提供地址。',
       scrapeDoExtract: 'Scrape.do 网页读取',
       scrapeDoExtractDescription:
         '使用 Scrape.do API 读取单个网页，以 Markdown 返回标题和正文。需要配置 API Key。',
@@ -4670,6 +4677,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         anySearchSearch: '正在使用 AnySearch 搜索',
         anySearchDiscover: '正在查询 AnySearch 垂直领域',
         anySearchExtract: '正在使用 AnySearch 读取网页',
+        contextDevExtract: '正在使用 Context.dev 读取网页',
         oneCLIRequest: '正在通过 OneCLI 调用 API',
         tavilyExtract: '读取网页内容',
         exeSQL: '查询数据库',

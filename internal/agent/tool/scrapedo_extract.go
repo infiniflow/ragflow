@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"mime"
 	"net"
 	"net/http"
@@ -81,24 +80,9 @@ var _ ToolComponent = (*ScrapeDoExtractTool)(nil)
 var _ ReferenceBuilder = (*ScrapeDoExtractTool)(nil)
 var _ ComponentInputResolver = (*ScrapeDoExtractTool)(nil)
 
-// newScrapeDoExtractTool never follows redirects: the API key is a query
-// parameter, and net/http would copy the previous URL into the Referer header.
-//
-// Without a helper it uses a plain transport. Request tracing would record the
-// URL and the key in it, and net/http repeats a GET on its own when a kept-alive
-// connection breaks, which could bill the page twice.
 func newScrapeDoExtractTool(h *HTTPHelper, config scrapeDoExtractConfig) *ScrapeDoExtractTool {
-	var client http.Client
-	if h != nil && h.client != nil {
-		client = *h.client
-	} else {
-		transport := NewHTTPHelper().baseTransport
-		transport.DisableKeepAlives = true
-		client = http.Client{Transport: transport, Timeout: scrapeDoClientTimeout}
-	}
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	config.APIKey = strings.TrimSpace(config.APIKey)
-	return &ScrapeDoExtractTool{client: &client, config: config}
+	return &ScrapeDoExtractTool{client: newWebExtractClient(h, scrapeDoClientTimeout), config: config}
 }
 
 // Info returns the tool's metadata for the chat model.
@@ -106,29 +90,9 @@ func (s *ScrapeDoExtractTool) Info(_ context.Context) (*schema.ToolInfo, error) 
 	return webExtractToolInfo("scrapedo", scrapeDoExtractToolName, scrapeDoExtractToolDescription)
 }
 
-// ResolveComponentInputs applies the URL set on a standalone Canvas node, where
-// it may hold variables. It wins over an upstream output that is also named
-// url. A debug run submits the form's own url instead. An Agent tool call does
-// not come through here, so the model's url is used there. A variable without a
-// value is an error: the rest of the url could name another page.
+// ResolveComponentInputs applies the standalone Canvas URL.
 func (s *ScrapeDoExtractTool) ResolveComponentInputs(ctx context.Context, inputs map[string]any) (map[string]any, error) {
-	if strings.TrimSpace(s.config.DefaultURL) == "" || runtime.IsComponentDebug(ctx) && inputs["url"] != nil {
-		return inputs, nil
-	}
-	state, err := runtime.GetStateFromContext(ctx)
-	if err != nil || state == nil {
-		return inputs, nil
-	}
-	pageURL, err := runtime.ResolveTemplate(s.config.DefaultURL, state)
-	if err != nil {
-		return nil, err
-	}
-	resolved := maps.Clone(inputs)
-	if resolved == nil {
-		resolved = make(map[string]any, 1)
-	}
-	resolved["url"] = pageURL
-	return resolved, nil
+	return resolveWebExtractInputs(ctx, inputs, s.config.DefaultURL)
 }
 
 // InvokableRun reads the page.
@@ -206,7 +170,7 @@ func (s *ScrapeDoExtractTool) read(ctx context.Context, pageURL string) webExtra
 	}
 	body := strings.ToValidUTF8(string(raw), "\uFFFD")
 	// Markdown may escape punctuation, so the key is also looked for unescaped.
-	if s.containsKey(body) || s.containsKey(unescapeScrapeDoMarkdown(body)) {
+	if markdownContainsKey(s.config.APIKey, body) {
 		return fail("scrapedo: response withheld because it contains the API key", requestID)
 	}
 
@@ -314,13 +278,6 @@ func scrapeDoTextContent(contentType string) bool {
 // scrapeDoMetaLine matches a header line such as "- Meta: name: author, ...".
 var scrapeDoMetaLine = regexp.MustCompile(`^- Meta: [A-Za-z][A-Za-z0-9:_-]*: `)
 
-// scrapeDoEscape matches a Markdown backslash escape, as in "A \| B".
-var scrapeDoEscape = regexp.MustCompile("\\\\([!-/:-@\\[-`{-~])")
-
-func unescapeScrapeDoMarkdown(text string) string {
-	return scrapeDoEscape.ReplaceAllString(text, "$1")
-}
-
 // splitScrapeDoMarkdown separates the page title from the text. Scrape.do may
 // start its Markdown with a block of "- Meta: " and "- Title: " lines closed by
 // a blank line. Text without such a complete block is returned unchanged.
@@ -362,7 +319,7 @@ func scanScrapeDoHeader(lines []string) (title string, last int) {
 			return title, last
 		case isTitle && (!blank || title == ""):
 			if title == "" {
-				title = unescapeScrapeDoMarkdown(strings.TrimSpace(value))
+				title = unescapeWebMarkdown(strings.TrimSpace(value))
 			}
 			last, blank = i, false
 		case strings.TrimSpace(lines[i]) == "":
@@ -381,7 +338,7 @@ func scanScrapeDoHeader(lines []string) (title string, last int) {
 // requestID returns the vendor request ID when it is a plain short token.
 func (s *ScrapeDoExtractTool) requestID(header http.Header) string {
 	id := strings.TrimSpace(header.Get("Scrape.do-Request-Id"))
-	if len(id) > scrapeDoMaxRequestIDBytes || s.containsKey(id) {
+	if len(id) > scrapeDoMaxRequestIDBytes || webExtractContainsKey(s.config.APIKey, id) {
 		return ""
 	}
 	for _, r := range id {
@@ -397,15 +354,10 @@ func (s *ScrapeDoExtractTool) requestID(header http.Header) string {
 // other url, because the target site may influence it.
 func (s *ScrapeDoExtractTool) resolvedURL(header http.Header) string {
 	resolved := strings.TrimSpace(header.Get("Scrape.do-Resolved-Url"))
-	if resolved == "" || webExtractURLError(resolved) != nil || s.containsKey(resolved) {
+	if resolved == "" || webExtractURLError(resolved) != nil || webExtractContainsKey(s.config.APIKey, resolved) {
 		return ""
 	}
 	return resolved
-}
-
-// containsKey reports whether text repeats the API key, raw or query-encoded.
-func (s *ScrapeDoExtractTool) containsKey(text string) bool {
-	return strings.Contains(text, s.config.APIKey) || strings.Contains(text, neturl.QueryEscape(s.config.APIKey))
 }
 
 // ComponentSpec returns the ScrapeDoExtract Canvas surface.
@@ -413,32 +365,9 @@ func (s *ScrapeDoExtractTool) ComponentSpec() ComponentSpec {
 	return webExtractComponentSpec("Scrape.do")
 }
 
-// BuildReferences turns a page into one citation chunk. The text keeps its line
-// breaks, because joining Markdown lines would change its meaning.
+// BuildReferences turns a page into one citation chunk.
 func (s *ScrapeDoExtractTool) BuildReferences(_ context.Context, envelope map[string]any) ([]map[string]any, []map[string]any) {
-	pageURL, content := searchReferenceText(envelope["url"]), searchReferenceText(envelope["content"])
-	if content == "" || !isAnySearchHTTPURL(pageURL) {
-		return nil, nil
-	}
-	title := searchReferenceText(envelope["title"])
-	documentID, displayID := referenceIDs(pageURL, content)
-	return []map[string]any{{
-		"id":            displayID,
-		"chunk_id":      documentID,
-		"content":       content,
-		"doc_id":        documentID,
-		"document_id":   documentID,
-		"docnm_kwd":     title,
-		"document_name": title,
-		"similarity":    1,
-		"score":         1,
-		"url":           pageURL,
-	}}, []map[string]any{{
-		"doc_name": title,
-		"doc_id":   documentID,
-		"count":    1,
-		"url":      pageURL,
-	}}
+	return markdownPageReferences(envelope)
 }
 
 // BuildComponentOutputs returns the page as json and as prompt text.

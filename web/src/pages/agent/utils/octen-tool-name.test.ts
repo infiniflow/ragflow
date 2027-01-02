@@ -65,6 +65,12 @@ describe('toolFormComponentName', () => {
       expect(toolFormComponentName(name)).toBe(Operator.AutomatioSearch),
   );
 
+  it.each(['ContextDevExtract', 'contextdev_extract', ' contextdevextract '])(
+    'maps %s to the Context.dev extract form',
+    (name) =>
+      expect(toolFormComponentName(name)).toBe(Operator.ContextDevExtract),
+  );
+
   it('leaves other tool names unchanged', () => {
     expect(toolFormComponentName('TavilySearch')).toBe('TavilySearch');
     expect(toolFormComponentName(undefined)).toBeUndefined();

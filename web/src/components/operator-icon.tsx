@@ -19,6 +19,7 @@ import SvgIcon from '@/components/svg-icon';
 import queritLogo from '@/assets/querit.png';
 import search1apiLogo from '@/assets/search1api.png';
 import scrapedoLogo from '@/assets/scrapedo.png';
+import markdownIcon from '@/assets/svg/file-icon/md.svg';
 import searchapiLogo from '@/assets/searchapi.png';
 import serpwizLogo from '@/assets/svg/serpwiz.svg';
 import exaLogo from '@/assets/exa.png';
@@ -106,6 +107,7 @@ export const SVGIconMap = {
   [Operator.SpecStreamSearch]: 'specstream',
   [Operator.SpecStreamExtract]: 'specstream',
   [Operator.ScrapeDoExtract]: 'scrapedo',
+  [Operator.ContextDevExtract]: 'file-icon/md',
   [Operator.AnySearchSearch]: 'anysearch',
   [Operator.AnySearchDiscover]: 'anysearch',
   [Operator.OneCLIRequest]: 'onecli',
@@ -147,6 +149,7 @@ export const LogoIconMap: Partial<Record<Operator, string>> = {
   [Operator.SpecStreamSearch]: specstreamLogo,
   [Operator.SpecStreamExtract]: specstreamLogo,
   [Operator.ScrapeDoExtract]: scrapedoLogo,
+  [Operator.ContextDevExtract]: markdownIcon,
   [Operator.AnySearchSearch]: anySearchLogo,
   [Operator.AnySearchDiscover]: anySearchLogo,
   [Operator.AnySearchExtract]: anySearchLogo,

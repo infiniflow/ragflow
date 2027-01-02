@@ -31,6 +31,7 @@ function ToolForm() {
     ToolFormConfigMap[
       toolFormComponentName(
         tool?.component_name,
+        tool,
       ) as keyof typeof ToolFormConfigMap
     ] ??
     MCPForm ??

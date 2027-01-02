@@ -83,4 +83,35 @@ describe('downloadDsl', () => {
     expect(written).toContain('web_lookup');
     expect(JSON.stringify(dsl)).toContain('sentinel-function-name');
   });
+
+  it('removes Context.dev keys from the downloaded workflow', () => {
+    const params = {
+      tools: [
+        {
+          component_name: 'ContextDevExtract',
+          params: { api_key: 'fixture-key' },
+        },
+      ],
+      tool_params: { contextdev_extract: { api_key: 'fixture-key' } },
+    };
+    const dsl = {
+      graph: { nodes: [{ data: { label: 'Agent', form: params } }] },
+      components: {
+        'Agent:0': { obj: { component_name: 'Agent', params } },
+        'ContextDevExtract:0': {
+          obj: {
+            component_name: 'ContextDevExtract',
+            params: { api_key: 'fixture-key', url: '{sys.query}' },
+          },
+        },
+      },
+    };
+    downloadDsl(dsl, 'contextdev');
+    const written = JSON.stringify(
+      (downloadJsonFile as jest.Mock).mock.lastCall[0],
+    );
+    expect(written).not.toContain('fixture-key');
+    expect(written).toContain('{sys.query}');
+    expect(params.tools[0].params.api_key).toBe('fixture-key');
+  });
 });

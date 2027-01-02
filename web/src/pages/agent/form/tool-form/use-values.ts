@@ -19,6 +19,8 @@ import { isEmpty } from 'lodash';
 import { useMemo } from 'react';
 import { useAgentToolInitialValues } from '../../hooks/use-agent-tool-initial-values';
 import useGraphStore from '../../store';
+import { contextDevToolOverride } from '../../utils/canvas-checklist/api-key';
+import { isContextDevToolRecord } from '../../utils/contextdev-tool-name';
 
 export enum SearchDepth {
   Basic = 'basic',
@@ -44,6 +46,18 @@ export function useValues() {
     const agentNode = findUpstreamNodeById(clickedNodeId);
     const tool = getAgentToolById(clickedToolId, agentNode!);
     const formData = tool?.params;
+
+    if (isContextDevToolRecord(tool)) {
+      const agentForm = agentNode?.data.form;
+      const override = contextDevToolOverride(
+        tool,
+        agentForm?.tool_params,
+        agentForm?.tools ?? [],
+      );
+      const key: unknown = (override?.isContextDev ? override.params : formData)
+        ?.api_key;
+      return { api_key: typeof key === 'string' ? key : '' };
+    }
 
     if (isEmpty(formData)) {
       const defaultValues = initializeAgentToolValues(

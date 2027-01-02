@@ -15,6 +15,9 @@
  */
 
 import { Operator } from '@/constants/agent';
+import get from 'lodash/get';
+import isEmpty from 'lodash/isEmpty';
+import isPlainObject from 'lodash/isPlainObject';
 import {
   isAutomatioOperator,
   isAutomatioToolRecord,
@@ -29,8 +32,16 @@ import {
   isScrapeDoOperator,
   isScrapeDoToolRecord,
 } from '../scrapedo-tool-name';
+import {
+  isContextDevOperator,
+  isContextDevToolRecord,
+} from '../contextdev-tool-name';
 import { isSerpWizOperator } from '../serpwiz-tool-name';
-import { isTinyFishOperator } from '../tinyfish-tool-name';
+import {
+  agentToolFunctionName,
+  goAgentToolNames,
+  isTinyFishOperator,
+} from '../tinyfish-tool-name';
 
 // Tools whose API key is required by the service, on the canvas and inside an
 // agent's tool list alike — an empty key always fails at run time.
@@ -54,6 +65,7 @@ export function isApiKeyRequiredOperator(value: unknown): boolean {
     isGainflowOperator(value) ||
     isOctenOperator(value) ||
     isScrapeDoOperator(value) ||
+    isContextDevOperator(value) ||
     isSerpWizOperator(value) ||
     isTinyFishOperator(value)
   );
@@ -65,8 +77,90 @@ export function isApiKeyRequiredTool(tool: unknown): boolean {
   return (
     isApiKeyRequiredOperator(embeddedToolName(tool)) ||
     isAutomatioToolRecord(tool) ||
-    isScrapeDoToolRecord(tool)
+    isScrapeDoToolRecord(tool) ||
+    isContextDevToolRecord(tool)
   );
+}
+
+const ContextDevRegistryKey = 'contextdev_extract';
+
+function agentToolLookupKey(tool: unknown): string | undefined {
+  if (typeof tool === 'string') return tool.trim().toLowerCase();
+  const component = embeddedToolName(tool);
+  const componentName: unknown = get(tool, 'component_name');
+  if (
+    !component ||
+    (typeof componentName === 'string' &&
+      componentName.trim().toLowerCase() === Operator.Agent.toLowerCase())
+  ) {
+    return undefined;
+  }
+  return (agentToolFunctionName(tool) ?? component).toLowerCase();
+}
+
+function findToolOverride(toolParams: unknown, key: string) {
+  if (!isPlainObject(toolParams)) return undefined;
+  for (const [name, params] of Object.entries(
+    toolParams as Record<string, unknown>,
+  )) {
+    if (
+      name.trim().toLowerCase() === key &&
+      isPlainObject(params) &&
+      !isEmpty(params)
+    ) {
+      return { name, params: params as Record<string, unknown> };
+    }
+  }
+}
+
+export function contextDevToolOverride(
+  tool: unknown,
+  toolParams: unknown,
+  tools: readonly unknown[],
+) {
+  if (!isContextDevToolRecord(tool)) return undefined;
+
+  const lookupKey = agentToolLookupKey(tool);
+  if (!lookupKey) return undefined;
+
+  const canvasAlias = Operator.ContextDevExtract.toLowerCase();
+  // BuildAll prefers the canonical key unless multiple entries share it.
+  const canonicalOverride =
+    lookupKey === canvasAlias &&
+    tools.filter((entry) => {
+      const key = agentToolLookupKey(entry);
+      return key === canvasAlias || key === ContextDevRegistryKey;
+    }).length === 1
+      ? findToolOverride(toolParams, ContextDevRegistryKey)
+      : undefined;
+
+  const override = canonicalOverride ?? findToolOverride(toolParams, lookupKey);
+  if (!override) return undefined;
+
+  const component = embeddedToolName({
+    component_name: override.params.component_name,
+  });
+  return {
+    ...override,
+    // An override can redirect the factory. Never edit another provider's key.
+    isContextDev: isContextDevOperator(
+      component && goAgentToolNames.has(component.toLowerCase())
+        ? component
+        : lookupKey,
+    ),
+  };
+}
+
+export function embeddedApiKey(
+  tool: unknown,
+  toolParams: unknown,
+  tools: readonly unknown[],
+): unknown {
+  // A nonempty override replaces the entire inline parameter map.
+  const params =
+    contextDevToolOverride(tool, toolParams, tools)?.params ??
+    get(tool, 'params');
+  return get(params, 'api_key');
 }
 
 // The tool constructors trim the key, so whitespace alone is a missing key.

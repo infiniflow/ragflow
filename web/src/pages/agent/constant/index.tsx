@@ -47,6 +47,7 @@ export {
 export * from './pipeline';
 
 import { DocGeneratorOutputFormat } from './doc-generator';
+import { createWebExtractValues } from './web-extract';
 
 import { ModelVariableType } from '@/constants/knowledge';
 import { t } from 'i18next';
@@ -117,6 +118,7 @@ export const SearchToolOperators = [
   Operator.SpecStreamSearch,
   Operator.SpecStreamExtract,
   Operator.ScrapeDoExtract,
+  Operator.ContextDevExtract,
   Operator.AnySearchSearch,
   Operator.AnySearchDiscover,
   Operator.AnySearchExtract,
@@ -680,20 +682,7 @@ export const initialAnySearchSearchValues = {
   },
 };
 
-export const initialAnySearchExtractValues = {
-  api_key: '',
-  url: '',
-  outputs: {
-    formalized_content: {
-      value: '',
-      type: 'string',
-    },
-    json: {
-      value: {},
-      type: 'object',
-    },
-  },
-};
+export const initialAnySearchExtractValues = createWebExtractValues();
 
 export enum DatacircleSort {
   Score = 'score',
@@ -1280,6 +1269,7 @@ export const RestrictedUpstreamMap = {
   [Operator.SpecStreamSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.SpecStreamExtract]: [Operator.Begin],
   [Operator.ScrapeDoExtract]: [Operator.Begin],
+  [Operator.ContextDevExtract]: [Operator.Begin],
   [Operator.AnySearchSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.AnySearchExtract]: [Operator.Begin],
   [Operator.Datacircle]: [Operator.Begin, Operator.Retrieval],
@@ -1355,6 +1345,7 @@ export const NodeMap = {
   [Operator.SpecStreamSearch]: 'ragNode',
   [Operator.SpecStreamExtract]: 'ragNode',
   [Operator.ScrapeDoExtract]: 'ragNode',
+  [Operator.ContextDevExtract]: 'ragNode',
   [Operator.AnySearchSearch]: 'ragNode',
   [Operator.AnySearchExtract]: 'ragNode',
   [Operator.Datacircle]: 'ragNode',

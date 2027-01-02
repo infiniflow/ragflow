@@ -15,6 +15,8 @@
  */
 
 import { Operator } from '@/constants/agent';
+import { type TFunction } from 'i18next';
+import { isContextDevOperator } from '../utils/contextdev-tool-name';
 
 // Operators whose brand casing is lost by generic snake_case splitting.
 const BrandCasedOperators: readonly Operator[] = [
@@ -33,6 +35,7 @@ const BrandCasedOperators: readonly Operator[] = [
   Operator.SpecStreamSearch,
   Operator.SpecStreamExtract,
   Operator.ScrapeDoExtract,
+  Operator.ContextDevExtract,
   Operator.AnySearchSearch,
   Operator.AnySearchDiscover,
   Operator.AnySearchExtract,
@@ -59,4 +62,11 @@ export function getToolOperatorName(toolName?: string | null) {
     .split('_')
     .map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
     .join('');
+}
+
+// Read the current locale instead of caching the translated label at import.
+export function contextDevTimelineLabel(name: unknown, t: TFunction) {
+  return isContextDevOperator(name)
+    ? t('flow.logTimeline.contextDevExtract')
+    : undefined;
 }

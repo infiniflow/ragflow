@@ -18,7 +18,7 @@ In the tables below, **No** means manual input is optional; keep any default sho
 
 | Tool Category | Typical Components | Use Case |
 | --- | --- | --- |
-| Web search | Tavily, Google, DuckDuckGo, SearXNG, Keenable, Sofya, Search1API, Perplexity, AnySearch, SpecStream, SearchApi, SerpWiz, Octen, TinyFish, Exa, Automatio, Gainflow, battle.training, Scrape.do | Retrieve web pages, news, public information, or content from specified sites. |
+| Web search | Tavily, Google, DuckDuckGo, SearXNG, Keenable, Sofya, Search1API, Perplexity, AnySearch, SpecStream, SearchApi, SerpWiz, Octen, TinyFish, Exa, Automatio, Gainflow, battle.training, Scrape.do, Context.dev extract | Retrieve web pages, news, public information, or content from specified sites. |
 | Academic search | Google Scholar, ArXiv, PubMed, BGPT | Retrieve papers, medical literature, and research materials. |
 | Data and financial queries | Execute SQL, Yahoo Finance, WenCai, Datacircle | Query databases, market data, financial screening results, or GTM API plans and prices. |
 | Content output | Email, Document Generator | Send emails or generate downloadable documents. |
@@ -536,6 +536,33 @@ SpecStream Extract reads one web page or document (PDF, Word, Excel) through the
 #### Output Result
 
 `json` contains the extracted page `url`, `status`, `title`, `text`, `published`, and `read_from` fields returned by SpecStream.
+
+### Context.dev Extract
+
+Read the main content of one public page as Markdown with the [Context.dev Scrape API](https://docs.context.dev/api-reference/web-scraping/scrape). Use a standalone node for a known URL or add the tool to an Agent that chooses a URL from search results. The tool does not search for pages.
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| url | string | Yes | Empty | Absolute HTTP or HTTPS URL, or a variable such as `{sys.query}`. As an Agent tool, the model supplies this value. |
+| api_key | string | Yes | Empty | Context.dev API key. Enter it in settings, not the prompt. Re-enter it after importing an exported workflow. |
+
+The URL is sent to Context.dev, so use only public links without credentials or private query parameters. Each invocation can incur usage charges.
+
+#### Configuration Example
+
+Add **Context.dev extract** to the canvas, set the following fields and run the node:
+
+| Configuration Item | Example Value |
+| --- | --- |
+| URL | `https://example.com/` |
+| API Key | `<your-context-dev-api-key>` |
+
+#### Output Result
+
+Use `formalized_content` for a downstream prompt, or `json` to read `url`, `title`, `content` (Markdown), `content_chars`, `truncated` and `request_id`. Content is limited to 50,000 characters. Treat page content as untrusted data. A missing key, rejected URL, failed request or unavailable Markdown produces `_ERROR`.
+
 
 ### Scrape.do Extract
 

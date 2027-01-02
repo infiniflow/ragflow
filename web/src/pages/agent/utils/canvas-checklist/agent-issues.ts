@@ -19,7 +19,7 @@ import { RAGFlowNodeType } from '@/interfaces/database/agent';
 import { Edge } from '@xyflow/react';
 import { NodeHandleId } from '../../constant';
 import { FormSchema as ExeSQLFormSchema } from '../../form/exesql-form/use-submit-form';
-import { isApiKeyRequiredTool, isBlankApiKey } from './api-key';
+import { embeddedApiKey, isApiKeyRequiredTool, isBlankApiKey } from './api-key';
 import { collectRetrievalBindingIssues } from './retrieval';
 import { collectSearchFilterIssues } from './search-filter';
 import { CanvasIssue, CanvasIssueType, IssueTarget } from './types';
@@ -135,7 +135,10 @@ export function collectAgentIssues(
           }),
         );
       }
-      if (needsApiKey && isBlankApiKey(tool?.params?.api_key)) {
+      if (
+        needsApiKey &&
+        isBlankApiKey(embeddedApiKey(tool, form.tool_params, form.tools))
+      ) {
         issues.push({
           ...toolTarget,
           type: CanvasIssueType.MissingRequired,

@@ -50,6 +50,8 @@ export const goAgentToolNames: ReadonlySet<string> = new Set([
   'bm25_search',
   'code_exec',
   'codeexec',
+  'contextdev_extract',
+  'contextdevextract',
   'crawler',
   'datacircle',
   'dataset_navigation_by_tree',

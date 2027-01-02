@@ -26,6 +26,10 @@ import { isOctenOperator } from './octen-tool-name';
 import { isOneCLIOperator, isOneCLIToolRecord } from './onecli-tool-name';
 import { embeddedToolName, isPerplexityOperator } from './perplexity-tool-name';
 import { isScrapeDoOperator, isScrapeDoToolRecord } from './scrapedo-tool-name';
+import {
+  isContextDevOperator,
+  isContextDevToolRecord,
+} from './contextdev-tool-name';
 import { isSerpWizOperator, isSerpWizToolRecord } from './serpwiz-tool-name';
 import {
   agentToolFunctionName,
@@ -108,6 +112,7 @@ const nodeLabelApiKeyPredicates: Array<(value: string) => boolean> = [
   isAutomatioOperator,
   isGainflowOperator,
   isScrapeDoOperator,
+  isContextDevOperator,
   isSerpWizOperator,
   isOctenOperator,
   isSpecStreamOperator,
@@ -138,6 +143,7 @@ const embeddedApiKeyToolPredicates: Array<
   isGainflowToolRecord,
   isAutomatioToolRecord,
   isScrapeDoToolRecord,
+  isContextDevToolRecord,
   isSerpWizToolRecord,
   (value) => isOctenOperator(embeddedToolName(value)),
   (value) => isSpecStreamOperator(embeddedToolName(value)),
@@ -184,6 +190,7 @@ const toolParamsSecretOwners: ToolParamsSecretOwner[] = [
   { isOperator: isExaOperator, isToolRecord: isExaToolRecord },
   { isOperator: isGainflowOperator, isToolRecord: isGainflowToolRecord },
   { isOperator: isScrapeDoOperator, isToolRecord: isScrapeDoToolRecord },
+  { isOperator: isContextDevOperator, isToolRecord: isContextDevToolRecord },
   { isOperator: isSerpWizOperator, isToolRecord: isSerpWizToolRecord },
   { isOperator: isTinyFishOperator, isToolRecord: isTinyFishToolRecord },
   // For OneCLI `api_key` holds the agent session's token.
