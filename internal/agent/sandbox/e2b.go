@@ -263,19 +263,17 @@ func (p *E2BProvider) ExecuteCode(
 		TimeoutMs: timeout * 1000,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("e2b: run %s: %w", cmd, err)
-	}
-	result, err := handle.Wait(ctx)
-	if err != nil {
-		// CommandExitError is a typed error carrying the partial
-		// result; we still want to surface stdout/stderr even on
-		// non-zero exit. Result is a value field (not a pointer),
-		// so we pass its address to keep the helper signature
-		// consistent with the success path.
+		// Run waits for the command, so a non-zero exit arrives here as a
+		// CommandExitError. It carries the partial result: return it, so
+		// that stdout and the user's traceback are not lost.
 		var exitErr *e2bsdk.CommandExitError
 		if errors.As(err, &exitErr) {
 			return buildE2BExecutionResult(&exitErr.Result, lang, start), nil
 		}
+		return nil, fmt.Errorf("e2b: run %s: %w", cmd, err)
+	}
+	result, err := handle.Wait(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("e2b: %s wait: %w", cmd, err)
 	}
 	return buildE2BExecutionResult(result, lang, start), nil
