@@ -145,20 +145,31 @@ func (m *MemoryStorage) ObjectExists(ctx context.Context, bucket, fnm string) (b
 }
 
 func (m *MemoryStorage) ListObjects(ctx context.Context, bucket string, tenantID ...string) ([]string, error) {
+	var objects []string
+	err := m.WalkObjects(ctx, bucket, func(key string, _ int64) { objects = append(objects, key) })
+	if err != nil {
+		return nil, err
+	}
+	return objects, nil
+}
+
+func (m *MemoryStorage) WalkObjects(ctx context.Context, bucket string, visit func(string, int64)) error {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
 	bucketMap, ok := m.objects[bucket]
 	if !ok {
-		return nil, fmt.Errorf("memory storage: bucket %q: %w", bucket, ErrMemoryNotFound)
+		return fmt.Errorf("memory storage: bucket %q: %w", bucket, ErrMemoryNotFound)
 	}
 
-	var objects []string
 	for k := range bucketMap {
-		objects = append(objects, k)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		visit(k, int64(len(bucketMap[k])))
 	}
 
-	return objects, nil
+	return nil
 }
 
 // ListObjects lists all objects in a bucket

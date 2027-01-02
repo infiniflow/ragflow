@@ -215,26 +215,37 @@ func (b *s3Base) ObjectExists(ctx context.Context, bucket, fnm string) (bool, er
 // ListObjects lists keys relative to the logical bucket, using the same
 // bucket and prefix mapping as object reads and writes.
 func (b *s3Base) ListObjects(ctx context.Context, bucket string, tenantID ...string) ([]string, error) {
+	var objects []string
+	err := b.WalkObjects(ctx, bucket, func(key string, _ int64) { objects = append(objects, key) })
+	if err != nil {
+		return nil, err
+	}
+	return objects, nil
+}
+
+func (b *s3Base) UsesSharedBucket() bool { return b.bucket != "" }
+
+func (b *s3Base) WalkObjects(ctx context.Context, bucket string, visit func(string, int64)) error {
 	bucket, prefix := b.resolve(bucket, "")
 	input := &s3.ListObjectsV2Input{
 		Bucket: aws.String(bucket),
 		Prefix: aws.String(prefix),
 	}
-	var objects []string
+
 	for {
 		result, err := b.client().ListObjectsV2(ctx, input)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, obj := range result.Contents {
-			objects = append(objects, strings.TrimPrefix(*obj.Key, prefix))
+			visit(strings.TrimPrefix(*obj.Key, prefix), aws.ToInt64(obj.Size))
 		}
 		if !aws.ToBool(result.IsTruncated) {
-			return objects, nil
+			return nil
 		}
 		next := aws.ToString(result.NextContinuationToken)
 		if next == "" || next == aws.ToString(input.ContinuationToken) {
-			return nil, fmt.Errorf("list objects in bucket %q: truncated response has missing or repeated continuation token", bucket)
+			return fmt.Errorf("list objects in bucket %q: truncated response has missing or repeated continuation token", bucket)
 		}
 		input.ContinuationToken = result.NextContinuationToken
 	}

@@ -19,6 +19,7 @@ package elasticsearch
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -167,3 +168,36 @@ type failedSearchReader struct{ err error }
 
 // Read surfaces the injected error after any preceding response prefix has been read.
 func (r failedSearchReader) Read([]byte) (int, error) { return 0, r.err }
+
+func TestCountIndexDocumentsRejectsPartialCounts(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		t.Run(fmt.Sprint(failed), func(t *testing.T) {
+			engine := newSearchErrorEngine(t, func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path != "/tenant-history/_count" {
+					t.Fatalf("unexpected path %s", req.URL.Path)
+				}
+				body, err := io.ReadAll(req.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(body) != `{"query":{"terms":{"dataset_id":["kb-1","kb-2"]}}}` {
+					t.Fatalf("unexpected count filter: %s", body)
+				}
+				if failed {
+					return searchErrorResponse(http.StatusOK, `{"count":3,"_shards":{"failed":1}}`), nil
+				}
+				return searchErrorResponse(http.StatusOK, `{"count":7,"_shards":{"failed":0}}`), nil
+			})
+			count, err := engine.CountIndexDocuments(t.Context(), "tenant-history", "dataset_id", []string{"kb-1", "kb-2"})
+			if failed {
+				if err == nil {
+					t.Fatal("expected shard failure")
+				}
+				return
+			}
+			if err != nil || count != 7 {
+				t.Fatalf("count=%d err=%v", count, err)
+			}
+		})
+	}
+}

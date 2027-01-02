@@ -125,6 +125,13 @@ func (o *OSSStorage) ListObjects(ctx context.Context, bucket string, tenantID ..
 	return o.s3Base.ListObjects(ctx, bucket, tenantID...)
 }
 
+func (o *OSSStorage) WalkObjects(ctx context.Context, bucket string, visit func(string, int64)) error {
+	if o.bucket != "" {
+		return fmt.Errorf("cannot list logical OSS bucket %s: shared bucket mode does not isolate objects by logical bucket", bucket)
+	}
+	return o.s3Base.WalkObjects(ctx, bucket, visit)
+}
+
 // RemoveBucket removes a bucket and all its objects. In shared-bucket mode a
 // logical bucket has no physical isolation, so removal is refused rather than
 // silently clearing the shared prefix.

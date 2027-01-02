@@ -375,20 +375,31 @@ func (m *MinioStorage) BucketExistsWithError(ctx context.Context, bucket string)
 }
 
 func (m *MinioStorage) ListObjects(ctx context.Context, bucket string, tenantID ...string) ([]string, error) {
-	bucket, prefix := m.resolveBucketAndPath(bucket, "")
 	var objects []string
+	err := m.WalkObjects(ctx, bucket, func(key string, _ int64) { objects = append(objects, key) })
+	if err != nil {
+		return nil, err
+	}
+	return objects, nil
+}
+
+func (m *MinioStorage) UsesSharedBucket() bool { return m.bucket != "" }
+
+func (m *MinioStorage) WalkObjects(ctx context.Context, bucket string, visit func(string, int64)) error {
+	bucket, prefix := m.resolveBucketAndPath(bucket, "")
+
 	for obj := range m.client.ListObjects(ctx, bucket, minio.ListObjectsOptions{
 		Prefix:    prefix,
 		Recursive: true,
 	}) {
 		if obj.Err != nil {
 			common.Warn("Failed to list objects", zap.Error(obj.Err))
-			return nil, obj.Err
+			return obj.Err
 		}
-		objects = append(objects, strings.TrimPrefix(obj.Key, prefix))
+		visit(strings.TrimPrefix(obj.Key, prefix), obj.Size)
 	}
 
-	return objects, nil
+	return nil
 }
 
 // RemoveBucket removes a bucket and all its objects

@@ -410,6 +410,16 @@ func respondUserMutationError(c *gin.Context, err error, code common.ErrorCode) 
 	common.RespondError(c, code, err.Error())
 }
 
+func (h *Handler) ScanUserDeletion(c *gin.Context) {
+	identifier := c.Param("username")
+	result, err := h.service.ScanUserDeletion(c.Request.Context(), identifier)
+	if err != nil {
+		respondUserMutationError(c, err, common.CodeServerError)
+		return
+	}
+	common.RespondSuccess(c, result, "success")
+}
+
 // DeleteUser handle delete user
 func (h *Handler) DeleteUser(c *gin.Context) {
 	common.StartOperationLog(c, "delete_admin_user")
@@ -420,7 +430,13 @@ func (h *Handler) DeleteUser(c *gin.Context) {
 		return
 	}
 
-	result, err := h.service.DeleteUser(c.Request.Context(), identifier)
+	keepFlag := c.Query("keep_account")
+	if keepFlag != "" && keepFlag != "true" && keepFlag != "false" {
+		common.RespondError(c, common.CodeBadRequest, "keep_account must be true or false")
+		return
+	}
+	keepAccount := keepFlag == "true"
+	result, err := h.service.ConfirmUserDeletion(c.Request.Context(), identifier, keepAccount)
 	if err != nil {
 		respondUserMutationError(c, err, common.CodeServerError)
 		return

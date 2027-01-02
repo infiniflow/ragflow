@@ -5885,6 +5885,19 @@ Important structured information may include: names, dates, locations, events, k
 
       deleteUser: 'Delete user',
       deleteUserConfirmation: 'Are you sure you want to delete this user?',
+      deletionScan: {
+        scanning: 'Scanning user resources…',
+        sql: 'SQL tables',
+        s3: 'Object storage buckets',
+        es: 'Elasticsearch indexes',
+        rows: 'rows',
+        objects: 'objects',
+        documents: 'documents',
+        sizeEstimate: 'SQL sizes and shared index sizes are estimates.',
+        engineUnavailable: 'Index statistics are unavailable for {{engine}}.',
+        scanFailed: 'Unable to scan user resources.',
+        retry: 'Retry scan',
+      },
 
       createNewUser: 'Create new user',
       changePassword: 'Change password',

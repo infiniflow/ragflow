@@ -14,6 +14,7 @@
  *  limitations under the License.
  */
 
+import { UserDeletionDialog } from '@/pages/admin/components/user-deletion-report';
 import { useContext, useLayoutEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router';
@@ -58,7 +59,6 @@ import {
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -83,6 +83,7 @@ import useCreateUserForm from './forms/user-form';
 import {
   createUser,
   deleteUser,
+  scanUserDeletion,
   grantSuperuser,
   listUsers,
   revokeSuperuser,
@@ -548,48 +549,18 @@ function AdminUserManagement() {
         </ScrollArea>
       </Card>
 
-      {/* Delete Confirmation Modal */}
-      <Dialog open={deleteModalOpen} onOpenChange={setDeleteModalOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t('admin.deleteUser')}</DialogTitle>
-          </DialogHeader>
-
-          <section className="px-6">
-            <DialogDescription>
-              {t('admin.deleteUserConfirmation')}
-            </DialogDescription>
-
-            <div className="rounded-lg mt-6 p-4 border-0.5 border-border-button">
-              {userToMakeAction?.email}
-            </div>
-          </section>
-
-          <DialogFooter className="gap-4 px-6 py-4">
-            <Button
-              className="px-4 h-10 dark:border-border-button"
-              variant="outline"
-              onClick={() => setDeleteModalOpen(false)}
-              disabled={deleteUserMutation.isPending}
-            >
-              {t('admin.cancel')}
-            </Button>
-
-            <Button
-              className="px-4 h-10"
-              variant="destructive"
-              onClick={() =>
-                userToMakeAction &&
-                deleteUserMutation.mutate(userToMakeAction.id)
-              }
-              disabled={deleteUserMutation.isPending}
-              loading={deleteUserMutation.isPending}
-            >
-              {t('admin.delete')}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <UserDeletionDialog
+        open={deleteModalOpen}
+        onOpenChange={(value) => {
+          setDeleteModalOpen(value);
+          if (!value) deleteUserMutation.reset();
+        }}
+        user={userToMakeAction}
+        scanUser={scanUserDeletion}
+        onConfirm={(id) => deleteUserMutation.mutate(id)}
+        pending={deleteUserMutation.isPending}
+        error={deleteUserMutation.error}
+      />
 
       {/* Change Password Modal */}
       <Dialog open={passwordModalOpen} onOpenChange={setPasswordModalOpen}>
