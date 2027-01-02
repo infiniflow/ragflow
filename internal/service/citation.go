@@ -161,14 +161,6 @@ func splitAnswer(answer string) ([]string, []int) {
 			rawPieces = append(rawPieces, sentenceSplit(block)...)
 		}
 	}
-	// Rejoin the trailing punctuation that the regex captured as a separate piece.
-	for i := 1; i < len(rawPieces); i++ {
-		if sentenceSplitRE.MatchString(rawPieces[i]) {
-			r := []rune(rawPieces[i])
-			rawPieces[i-1] += string(r[0])
-			rawPieces[i] = string(r[1:])
-		}
-	}
 	// Filter out short pieces.
 	var sentences []string
 	var sentenceIdx []int
@@ -189,6 +181,9 @@ func sentenceSplit(text string) []string {
 	var result []string
 	prev := 0
 	for _, idx := range indices {
+		if isNumberSeparator(text, idx[1]-1) {
+			continue
+		}
 		result = append(result, text[prev:idx[1]])
 		prev = idx[1]
 	}
@@ -196,6 +191,16 @@ func sentenceSplit(text string) []string {
 		result = append(result, text[prev:])
 	}
 	return result
+}
+
+// isNumberSeparator reports whether text[i] is a '.' or ',' with a digit on
+// both sides, as in 3.5 or 1,000. Splitting there would cut the number in two.
+func isNumberSeparator(text string, i int) bool {
+	if i < 1 || i+1 >= len(text) || (text[i] != '.' && text[i] != ',') {
+		return false
+	}
+	isDigit := func(c byte) bool { return c >= '0' && c <= '9' }
+	return isDigit(text[i-1]) && isDigit(text[i+1])
 }
 
 // applyCitations rebuilds the answer text with [ID:n] markers inserted after
@@ -215,14 +220,6 @@ func applyCitations(answer string, sentences []string, sentenceIdx []int, cites 
 			rawPieces = append(rawPieces, sentenceSplit(block)...)
 		}
 	}
-	for i := 1; i < len(rawPieces); i++ {
-		if sentenceSplitRE.MatchString(rawPieces[i]) {
-			r := []rune(rawPieces[i])
-			rawPieces[i-1] += string(r[0])
-			rawPieces[i] = string(r[1:])
-		}
-	}
-
 	// Map sentence position → chunk IDs to insert.
 	citedChunks := make(map[int]string)
 	seenChunks := make(map[int]bool)
@@ -243,12 +240,37 @@ func applyCitations(answer string, sentences []string, sentenceIdx []int, cites 
 
 	var b strings.Builder
 	for i, p := range rawPieces {
-		b.WriteString(p)
+		// The marker belongs to the sentence, so it goes before the whitespace
+		// that separates the sentence from the next one (a newline ends a list
+		// item, and a marker after it would start the next line). A fenced code
+		// block keeps its trailing newline: a marker on the closing fence line
+		// would stop the fence from closing.
+		body := p
+		if !strings.HasPrefix(p, "```") {
+			body = strings.TrimRight(p, " \t\r\n")
+			// A backslash right before the newline is a Markdown hard break;
+			// keep the backslash-newline pair together, marker in front.
+			if rest := p[len(body):]; (strings.HasPrefix(rest, "\n") || strings.HasPrefix(rest, "\r\n")) && endsWithUnescapedBackslash(body) {
+				body = body[:len(body)-1]
+			}
+		}
+		b.WriteString(body)
 		if markers, ok := citedChunks[i]; ok {
 			b.WriteString(markers)
 		}
+		b.WriteString(p[len(body):])
 	}
 	return b.String(), citedIndices
+}
+
+// endsWithUnescapedBackslash reports whether s ends in a backslash that is not
+// itself escaped by the one before it.
+func endsWithUnescapedBackslash(s string) bool {
+	n := 0
+	for i := len(s) - 1; i >= 0 && s[i] == '\\'; i-- {
+		n++
+	}
+	return n%2 == 1
 }
 
 // ---- Pure computation helpers ----
