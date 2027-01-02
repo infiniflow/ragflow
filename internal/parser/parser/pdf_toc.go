@@ -17,8 +17,6 @@
 package parser
 
 import (
-	"slices"
-
 	pdflayout "ragflow/internal/deepdoc/parser/pdf/layout"
 	deepdoctype "ragflow/internal/deepdoc/parser/type"
 )
@@ -74,40 +72,67 @@ func RemovePDFTOC(result ParseResult) ParseResult {
 	return result
 }
 
-// removePagelessPDFTOC runs the heading heuristic on the text items alone: it
-// deletes whole ranges, which would take a table or an image with them.
+// removePagelessPDFTOC applies the heading heuristic to each run of consecutive
+// text items. The heuristic takes whatever follows the heading for an entry, so
+// a run ends at a table or an image: the TOC may be that table, and the text
+// behind it is body text.
 func removePagelessPDFTOC(result ParseResult, fields []map[string]any) ParseResult {
 	var texts []map[string]any
-	for i, item := range fields {
+	for _, item := range fields {
 		if isPDFTextItem(item) {
-			texts = append(texts, map[string]any{"text": item["text"], "index": i})
+			texts = append(texts, item)
 		}
 	}
-	textCount := len(texts)
-	texts = removeContentsTable(texts, isEnglishItems(texts))
-	if len(texts) == textCount {
-		return result
-	}
-	// The heuristic stops at the first entry with a different prefix, so the
-	// remainder of a document that is only a TOC can be more entries.
-	if !slices.ContainsFunc(texts, func(item map[string]any) bool {
-		text := itemText(item)
-		return text != "" && !pdflayout.IsTOCEntryText(text)
-	}) {
-		return result
-	}
-	keep := make(map[int]bool, len(texts))
-	for _, item := range texts {
-		keep[item["index"].(int)] = true
-	}
+	english := isEnglishItems(texts)
 	kept := make([]DocItem, 0, len(result.JSON))
-	for i, item := range result.JSON {
-		if keep[i] || !isPDFTextItem(fields[i]) {
-			kept = append(kept, item)
+	// A document that is only a TOC stays as it is. The heuristic stops at the
+	// first entry with a different prefix, so entries can remain there too.
+	hasBody := false
+	for i := 0; i < len(fields); {
+		if !isPDFTextItem(fields[i]) {
+			kept = append(kept, result.JSON[i])
+			i++
+			continue
+		}
+		end := i
+		for end < len(fields) && isPDFTextItem(fields[end]) {
+			end++
+		}
+		for _, k := range textRunWithoutTOC(fields, i, end, english) {
+			kept = append(kept, result.JSON[k])
+			text := itemText(fields[k])
+			hasBody = hasBody || (text != "" && !pdflayout.IsTOCEntryText(text))
+		}
+		i = end
+	}
+	if hasBody {
+		result.JSON = kept
+	}
+	return result
+}
+
+// textRunWithoutTOC returns the indexes of fields[start:end] that remain after
+// the heading heuristic. All of them remain when it would take a paragraph.
+func textRunWithoutTOC(fields []map[string]any, start, end int, english bool) []int {
+	all := make([]int, 0, end-start)
+	run := make([]map[string]any, 0, end-start)
+	for i := start; i < end; i++ {
+		all = append(all, i)
+		run = append(run, map[string]any{"text": fields[i]["text"], "index": i})
+	}
+	var kept []int
+	isKept := map[int]bool{}
+	for _, item := range removeContentsTable(run, english) {
+		index := item["index"].(int)
+		kept = append(kept, index)
+		isKept[index] = true
+	}
+	for _, i := range all {
+		if !isKept[i] && pdflayout.HasProse(itemText(fields[i])) {
+			return all
 		}
 	}
-	result.JSON = kept
-	return result
+	return kept
 }
 
 func isPDFTextItem(item map[string]any) bool {

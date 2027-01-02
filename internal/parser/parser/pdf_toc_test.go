@@ -100,6 +100,7 @@ func TestRemovePDFTOC(t *testing.T) {
 		{"paragraph ending in a single entry", bookmarks, append(append([]map[string]any{title}, tocItems(2)...), pageItem(2, bodyParagraph+"Glossary ........ 21"), body), 3, false, nil},
 		{"three-line paragraph ending in one entry", bookmarks, append(append([]map[string]any{title}, tocItems(2)...), pageItem(2, shortParagraph+"Glossary ........ 21"), body), 3, false, nil},
 		{"three-line paragraph ending in two entries", bookmarks, append(append([]map[string]any{title}, tocItems(2)...), pageItem(2, shortParagraph+"Glossary ........ 21 Index ........ 25"), body), 3, false, nil},
+		{"numbered three-line paragraph ending in one entry", bookmarks, append(append([]map[string]any{title}, tocItems(2)...), pageItem(2, "2.1 "+shortParagraph+"Glossary ........ 21"), body), 3, false, nil},
 		{"numbered entries with long titles", nil, append(longTitles, body), 3, true, []string{"Service handbook", "configuration once"}},
 		{"document that is only a TOC", bookmarks, tocItems(2), 1, false, nil},
 		{"table and page-spanning items stay", bookmarks, append(append([]map[string]any{table, spanning}, tocItems(2)...), body), 3, true, []string{"<table>", "Preface note", "configuration"}},
@@ -158,6 +159,33 @@ func TestRemovePDFTOCWithoutPages(t *testing.T) {
 	got = RemovePDFTOC(pdfTOCResult(0, nil, text("目录"), text("第一章 总则"), table, text("第一章 总则"), text("本法自公布之日起施行。")))
 	if texts := resultTexts(got); len(texts) != 3 || texts[0] != table["text"] || texts[1] != "第一章 总则" {
 		t.Fatalf("texts = %q, want the table, the chapter heading and its body", texts)
+	}
+}
+
+// Without pages nothing bounds the heading heuristic, so it must not reach past
+// a table or an image, nor take a paragraph for an entry.
+func TestRemovePDFTOCWithoutPagesKeepsBody(t *testing.T) {
+	text := func(s string) map[string]any { return map[string]any{"text": s, "doc_type_kwd": "text"} }
+	table := map[string]any{"text": "<table><tr><td>Chapter 1</td><td>3</td></tr></table>", "doc_type_kwd": "table"}
+	entries := strings.Join(tocLines[1:], "\n")
+	cases := []struct {
+		name  string
+		items []map[string]any
+		keep  []string
+	}{
+		{"TOC rendered as a table", []map[string]any{text("Contents"), table, text("The service starts."), text("It reads a file."), text("The service stops.")}, []string{"<table>", "The service starts.", "It reads a file.", "The service stops."}},
+		{"entries and body text in one item", []map[string]any{text("Contents"), text(entries + "\n" + bodyParagraph), text("It reads a file.")}, []string{"configuration once", "It reads a file."}},
+		{"paragraph between the entries and the first chapter", []map[string]any{text("Contents"), text("Chapter 1 Scope"), text("Chapter 2 Limits"), text(bodyParagraph), text("Chapter 1 Scope"), text("It reads a file.")}, []string{"configuration once", "It reads a file."}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := RemovePDFTOC(pdfTOCResult(0, nil, tc.items...))
+			for _, want := range tc.keep {
+				if !hasText(got, want) {
+					t.Errorf("%q was removed; texts = %q", want, resultTexts(got))
+				}
+			}
+		})
 	}
 }
 

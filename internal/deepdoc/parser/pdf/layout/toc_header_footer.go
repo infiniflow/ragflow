@@ -137,6 +137,9 @@ var (
 	// tocNumberedTitlePattern matches the number that opens an entry title, as
 	// in "3 Scope" or "2.1. Limits".
 	tocNumberedTitlePattern = regexp.MustCompile(`^[0-9]+(\.[0-9]+)*[.)、]?\s`)
+	// tocSentenceBreakPattern matches a sentence end with more text behind it,
+	// which a paragraph has and a title does not.
+	tocSentenceBreakPattern = regexp.MustCompile(`[.!?]\s+\S|[。！？]\S`)
 )
 
 // ---------------------------------------------------------------------------
@@ -396,18 +399,18 @@ func TextLineBoxes(page int, text string) []pdf.TextBox {
 			// a paragraph sharing the line with the entries, and it must
 			// still count as prose. A line with a single entry may have a
 			// long title, so there the stretch has to fill two lines, or
-			// four when it opens with an entry number.
-			limit := tocMaxProseRunes
-			if !shape.merged {
-				limit = 2*width - 1
-				if tocNumberedTitlePattern.MatchString(line) || chapterEntryPattern.MatchString(line) {
-					limit = 4*width - 1
-				}
-			}
+			// four when it reads as a numbered title.
 			parts := tocEntryRunPattern.Split(line, -1)
 			for i, part := range parts {
 				// A leader split by spaces leaves its first segments here.
 				parts[i] = strings.Trim(part, ".…⋯· \t")
+			}
+			limit := tocMaxProseRunes
+			if !shape.merged {
+				limit = 2*width - 1
+				if isNumberedTitle(parts[0]) {
+					limit = 4*width - 1
+				}
 			}
 			if !slices.ContainsFunc(parts, func(part string) bool {
 				return utf8.RuneCountInString(part) > limit
@@ -481,6 +484,31 @@ func shapeOfPage(boxes []pdf.TextBox, indices []int) pageShape {
 		}
 	}
 	return s
+}
+
+// isNumberedTitle reports whether text opens with an entry number or a chapter
+// marker and continues as a title rather than as sentences.
+func isNumberedTitle(text string) bool {
+	loc := tocNumberedTitlePattern.FindStringIndex(text)
+	if loc == nil {
+		loc = chapterEntryPattern.FindStringIndex(text)
+	}
+	if loc == nil {
+		return false
+	}
+	title := strings.TrimLeft(text[loc[1]:], ".)、 \t")
+	return !tocSentenceBreakPattern.MatchString(title)
+}
+
+// HasProse reports whether any line of text is long enough to be a paragraph
+// and is not a TOC entry.
+func HasProse(text string) bool {
+	boxes := TextLineBoxes(0, text)
+	indices := make([]int, len(boxes))
+	for i := range boxes {
+		indices[i] = i
+	}
+	return shapeOfPage(boxes, indices).prose > 0
 }
 
 // IsTOCEntryText reports whether every line of text is a TOC entry ending in a

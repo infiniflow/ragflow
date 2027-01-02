@@ -2003,6 +2003,8 @@ func TestTextLineBoxes(t *testing.T) {
 		{"entry with a long title", strings.Repeat("a", tocMaxProseRunes+10) + " ........ 3", 1, false},
 		{"two entries after a paragraph", prose + " Intro ........ 3 Index ........ 9", 3 + 2, true},
 		{"numbered entry with a very long title", "2.1 " + strings.Repeat("a", 2*(tocMaxProseRunes+1)) + " ........ 3", 1, false},
+		{"chapter entry with a very long title", "Chapter 2. " + strings.Repeat("a", 2*(tocMaxProseRunes+1)) + " ........ 3", 1, false},
+		{"numbered sentences before an entry", "2.1 " + strings.Repeat("The service restarts. ", 9) + "Index ........ 3", 3 + 1, true},
 		{"numbered paragraph before an entry", "2.1 " + prose + prose + " ........ 3", 6 + 1, true},
 		{"entry with a split leader", "Intro " + strings.Repeat("..... ", tocMaxProseRunes) + "3", 1, false},
 	}
