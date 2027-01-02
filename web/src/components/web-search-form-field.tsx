@@ -15,6 +15,7 @@
  */
 
 import anysearchLogo from '@/assets/anysearch.webp';
+import automatioLogo from '@/assets/svg/automatio.svg';
 import braveLogo from '@/assets/svg/brave.svg';
 import exaLogo from '@/assets/exa.png';
 import firecrawlLogo from '@/assets/firecrawl.png';
@@ -52,6 +53,11 @@ const webSearchProviderCatalog = [
     name: 'AnySearch',
     logo: anysearchLogo,
     value: WebSearchProvider.AnySearch,
+  },
+  {
+    name: 'Automatio',
+    logo: automatioLogo,
+    value: WebSearchProvider.Automatio,
   },
   {
     name: 'Brave Search',
@@ -171,6 +177,12 @@ const providerKeyConfig = {
     tip: 'anysearchApiKeyTip',
     placeholder: 'anysearchApiKeyMessage',
     helpUrl: 'https://anysearch.com/console/api-keys',
+  },
+  [WebSearchProvider.Automatio]: {
+    name: 'prompt_config.automatio_api_key',
+    tip: 'automatioApiKeyTip',
+    placeholder: 'automatioApiKeyMessage',
+    helpUrl: 'https://automatio.ai/integrations?tab=api-keys',
   },
   [WebSearchProvider.Brave]: {
     name: 'prompt_config.brave_api_key',

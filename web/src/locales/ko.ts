@@ -1402,6 +1402,9 @@ export default {
       anysearchApiKeyTip:
         '선택 사항입니다. AnySearch는 키 없이도 동작하며, 키를 추가하면 내 계정의 할당량을 사용합니다. 서비스 이용 한도가 적용됩니다.',
       anysearchApiKeyMessage: '선택 사항 - 비워두면 익명으로 검색합니다',
+      automatioApiKeyTip:
+        'Automatio를 선택하면 웹 검색 결과로 데이터셋 검색을 보완합니다.',
+      automatioApiKeyMessage: 'Automatio API Key를 입력해 주세요',
       braveApiKeyTip:
         'Brave Search를 선택하면 웹 검색 결과로 데이터셋 검색을 보완합니다. 모든 Brave 엔드포인트에는 키가 필요합니다.',
       braveApiKeyMessage: 'Brave Search API Key를 입력해 주세요',
