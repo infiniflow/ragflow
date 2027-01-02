@@ -215,6 +215,8 @@ The E2B provider also works with services that implement the E2B API, such as [A
 E2B_DOMAIN=compute.anonalabs.com
 ```
 
+If `E2B_API_URL` is set in `docker/.env` or in the RAGFlow process environment, remove it before you restart RAGFlow. It overrides `E2B_DOMAIN`, so requests and the API key would go to the old address.
+
 `E2B_DOMAIN` applies to the whole RAGFlow runtime, so one deployment uses either E2B or the compatible service. The service must offer a `base` template with Python 3 and Node.js.
 
 ## Configure Tenki
