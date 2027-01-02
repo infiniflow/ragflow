@@ -36,6 +36,7 @@ import (
 	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/chunk"
+	"ragflow/internal/tokenizer"
 )
 
 type tokenChunkerParam struct {
@@ -1602,6 +1603,11 @@ func adjustCutPastTag(text string, cut, target int) int {
 	}
 }
 
+// overlapMergeSlackTokens is how many overlap tokens beyond the free room
+// overlapFitPrefix scans, so a suffix that BPE merges into the unit's first
+// token at the boundary is still found.
+const overlapMergeSlackTokens = 8
+
 // overlapFitPrefix trims the overlap prefix so overlap+current fits within
 // target tokens (hard cap with overlap enabled). It returns the trimmed
 // overlap and the number of runes removed from its front, so callers can
@@ -1611,7 +1617,22 @@ func overlapFitPrefix(overlap, current string, target int) (string, int) {
 		return overlap, 0
 	}
 	runes := []rune(overlap)
-	for c := 1; c <= len(runes); c++ {
+	// Scanning the whole overlap re-tokenizes it once per rune, O(R*(R+C))
+	// per chunk. A suffix that fits spans about the free room in tokens, plus
+	// the few that BPE merges with the unit at the boundary, so the scan
+	// starts at the last room+overlapMergeSlackTokens overlap tokens.
+	start := 1
+	if ids, ok := tokenizer.EncodeCL100KTokens(overlap); ok {
+		room := max(0, target-tokenizeStr(current))
+		if keep := room + overlapMergeSlackTokens; keep < len(ids) {
+			off := len(overlap) - len(tokenizer.DecodeCL100KTokens(ids[len(ids)-keep:]))
+			for off > 0 && !utf8.RuneStart(overlap[off]) {
+				off--
+			}
+			start = max(start, utf8.RuneCountInString(overlap[:off]))
+		}
+	}
+	for c := start; c <= len(runes); c++ {
 		suffix := string(runes[c:])
 		if tokenizeStr(suffix+current) <= target {
 			return suffix, c
