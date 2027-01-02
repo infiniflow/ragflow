@@ -392,7 +392,7 @@ func TestRestAPIJSONPathAndExtractItems(t *testing.T) {
 		},
 		"paging": map[string]any{"next": "cursor-1"},
 	}
-	items := restAPIExtractItems(response, "$.data.items")
+	items := restAPIExtractItems(response, "$.data.items", nil)
 	if len(items) != 2 {
 		t.Fatalf("items=%d want 2", len(items))
 	}
@@ -402,9 +402,29 @@ func TestRestAPIJSONPathAndExtractItems(t *testing.T) {
 	if got := restAPIExtractNextCursor(response, map[string]any{"next_cursor_path": "$.paging.next"}); got != "cursor-1" {
 		t.Fatalf("next_cursor_path=%q", got)
 	}
-	fallback := restAPIExtractItems(map[string]any{"results": []any{map[string]any{"id": "9"}}}, "")
+	fallback := restAPIExtractItems(map[string]any{"results": []any{map[string]any{"id": "9"}}}, "", nil)
 	if len(fallback) != 1 {
 		t.Fatalf("fallback items=%d", len(fallback))
+	}
+}
+
+func TestRestAPIBlankItemsPathTakesFirstList(t *testing.T) {
+	withRestAPITestHooks(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"total":2,"tickets":[{"id":"1"},{"id":"2"}],"links":[{"rel":"self"}],"errors":[],"warnings":[]}`))
+	}))
+	defer server.Close()
+
+	c := mustRestAPIConnector(t, map[string]any{"url": server.URL, "content_fields": "title"})
+	for attempt := range 50 {
+		items, err := newRestAPIItemIterator(c).nextPage(t.Context())
+		if err != nil {
+			t.Fatalf("nextPage: %v", err)
+		}
+		if len(items) != 2 || items[0]["id"] != "1" {
+			t.Fatalf("attempt %d: items=%v want the two tickets", attempt, items)
+		}
 	}
 }
 

@@ -810,10 +810,8 @@ func (c *RestAPIConnector) handleResponse(resp *http.Response) (any, error) {
 	if int64(len(raw)) > restAPIMaxResponseBytes {
 		return nil, &ConnectorValidationError{Message: fmt.Sprintf("REST API response exceeds the %d byte limit", restAPIMaxResponseBytes)}
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	var value any
-	if err := decoder.Decode(&value); err != nil {
+	var value json.RawMessage
+	if err := json.NewDecoder(bytes.NewReader(raw)).Decode(&value); err != nil {
 		return nil, &ConnectorValidationError{Message: "REST API response is not valid JSON"}
 	}
 	return value, nil
@@ -1034,8 +1032,13 @@ func (it *restAPIItemIterator) nextPage(ctx context.Context) ([]map[string]any, 
 		return nil, &ConnectorValidationError{Message: fmt.Sprintf("REST API page fetch failed: %v", err)}
 	}
 
-	items := restAPIExtractItems(response, it.c.cfg.ItemsPath)
-	hasNext, reportsHasNext := restAPIExtractHasNextPage(response, it.c.cfg.PaginationConfig)
+	raw, _ := response.(json.RawMessage)
+	body, keys, err := restAPIDecodePage(raw)
+	if err != nil {
+		return nil, &ConnectorValidationError{Message: "REST API response is not valid JSON"}
+	}
+	items := restAPIExtractItems(body, it.c.cfg.ItemsPath, keys)
+	hasNext, reportsHasNext := restAPIExtractHasNextPage(body, it.c.cfg.PaginationConfig)
 	if len(items) == 0 && !(it.c.cfg.PaginationType == restAPIPaginationCursor && reportsHasNext && hasNext) {
 		it.finished = true
 		return nil, nil
@@ -1062,7 +1065,7 @@ func (it *restAPIItemIterator) nextPage(ctx context.Context) ([]map[string]any, 
 			it.finished = true
 			break
 		}
-		next := restAPIExtractNextCursor(response, it.c.cfg.PaginationConfig)
+		next := restAPIExtractNextCursor(body, it.c.cfg.PaginationConfig)
 		if next == "" {
 			it.finished = true
 		} else if _, repeated := it.seenCursors[next]; repeated {
@@ -1103,8 +1106,39 @@ func (it *restAPIItemIterator) currentPagePosition() *restAPISyncCursor {
 // JSON extraction
 // ---------------------------------------------------------------------------
 
+func restAPIDecodePage(raw json.RawMessage) (any, []string, error) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var body any
+	if err := decoder.Decode(&body); err != nil {
+		return nil, nil, err
+	}
+	if _, ok := body.(map[string]any); !ok {
+		return body, nil, nil
+	}
+	decoder = json.NewDecoder(bytes.NewReader(raw))
+	if _, err := decoder.Token(); err != nil {
+		return nil, nil, err
+	}
+	var keys []string
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return nil, nil, err
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, nil, err
+		}
+		if key, ok := token.(string); ok {
+			keys = append(keys, key)
+		}
+	}
+	return body, keys, nil
+}
+
 // restAPIExtractItems mirrors _extract_items.
-func restAPIExtractItems(response any, itemsPath string) []map[string]any {
+func restAPIExtractItems(response any, itemsPath string, keys []string) []map[string]any {
 	var items []any
 	if itemsPath != "" {
 		matches, err := restAPIJSONPathMatches(response, itemsPath)
@@ -1135,8 +1169,8 @@ func restAPIExtractItems(response any, itemsPath string) []map[string]any {
 			}
 		}
 		if items == nil {
-			for _, value := range dict {
-				if list, ok := value.([]any); ok {
+			for _, key := range keys {
+				if list, ok := dict[key].([]any); ok {
 					items = list
 					break
 				}
