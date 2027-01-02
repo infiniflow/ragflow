@@ -19,11 +19,13 @@ package tool
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/cloudwego/eino/components/model"
@@ -31,9 +33,18 @@ import (
 	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/flow/agent/react"
 	"github.com/cloudwego/eino/schema"
+	sqlite "github.com/glebarez/go-sqlite"
 
 	"ragflow/internal/agent/runtime"
 )
+
+// Decode the public envelope independently of the tool's row buffer.
+type decodedExeSQLResult struct {
+	Columns     []string         `json:"columns"`
+	Rows        []map[string]any `json:"rows"`
+	MessageRows []int            `json:"message_rows"`
+	Error       string           `json:"_ERROR"`
+}
 
 // testConn is a fully-populated connection params struct used by
 // every test that needs a "valid" tool. Tests that want to exercise
@@ -383,8 +394,8 @@ func TestExeSQL_Info(t *testing.T) {
 	if !strings.Contains(params, `"sql"`) {
 		t.Fatalf("schema missing sql: %s", params)
 	}
-	if strings.Contains(params, `"database"`) {
-		t.Fatalf("schema leaked node-level database param: %s", params)
+	if strings.Contains(params, `"database"`) || strings.Contains(params, `"max_result_bytes"`) {
+		t.Fatalf("schema leaked node configuration: %s", params)
 	}
 	if !strings.Contains(params, `"required":["sql"]`) {
 		t.Fatalf("schema does not require sql: %s", params)
@@ -611,7 +622,7 @@ func TestExeSQL_ExecuteSelect_ReturnsRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InvokableRun: %v", err)
 	}
-	var got exesqlResult
+	var got decodedExeSQLResult
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatalf("unmarshal: %v\nout=%s", err, out)
 	}
@@ -641,7 +652,7 @@ func TestExeSQL_ExecuteSelect_NoRowsReturnsSentinel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InvokableRun: %v", err)
 	}
-	var got exesqlResult
+	var got decodedExeSQLResult
 	if err = json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatalf("unmarshal: %v\nout=%s", err, out)
 	}
@@ -674,7 +685,7 @@ func TestExeSQL_ExecuteSelect_PerStatementErrorIsolated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InvokableRun should not abort on a per-statement error: %v", err)
 	}
-	var got exesqlResult
+	var got decodedExeSQLResult
 	if err = json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatalf("unmarshal: %v\nout=%s", err, out)
 	}
@@ -708,7 +719,7 @@ func TestExeSQL_ExecuteSelect_NormalizesTimeAndBytes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InvokableRun: %v", err)
 	}
-	var got exesqlResult
+	var got decodedExeSQLResult
 	if err = json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatalf("unmarshal: %v\nout=%s", err, out)
 	}
@@ -722,6 +733,254 @@ func TestExeSQL_ExecuteSelect_NormalizesTimeAndBytes(t *testing.T) {
 	// staying as []byte.
 	if _, isBytes := got.Rows[0]["blob_col"].([]byte); isBytes {
 		t.Error("blob_col came back as []byte; exesqlNormalizeCell should convert to string")
+	}
+}
+
+func TestExeSQL_ResultRowLimit(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, query string
+		over        bool
+	}{
+		{"single statement", "SELECT two", false},
+		{"exact across statements", "SELECT one; SELECT one; SELECT empty", false},
+		{"extra row", "SELECT three", true},
+		{"extra statement", "SELECT one; SELECT two; SELECT unused", true},
+		{"error fits", "SELECT one; SELECT broken", false},
+		{"error over", "SELECT two; SELECT broken", true},
+		{"error then data", "SELECT broken; SELECT two", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dialer, mock, cleanup := sqlmockDialer(t)
+			defer cleanup()
+			for stmt := range strings.SplitSeq(tc.query, "; ") {
+				if stmt == "SELECT unused" {
+					break
+				}
+				expect := mock.ExpectQuery(stmt)
+				if stmt == "SELECT broken" {
+					expect.WillReturnError(errors.New("bad column"))
+					continue
+				}
+				rows := sqlmock.NewRows([]string{"x"})
+				for i := range map[string]int{"SELECT one": 1, "SELECT two": 2, "SELECT three": 3}[stmt] {
+					rows.AddRow(i)
+				}
+				expect.WillReturnRows(rows).RowsWillBeClosed()
+			}
+			mock.ExpectClose()
+			conn := testConn()
+			conn.MaxRecords = 2
+			tool := NewExeSQLTool(conn).WithExeSQLDialer(dialer)
+			out, err := tool.InvokableRun(t.Context(), `{"sql":"`+tc.query+`"}`)
+			if check := mock.ExpectationsWereMet(); check != nil {
+				t.Fatal(check)
+			}
+			var got decodedExeSQLResult
+			if decodeErr := json.Unmarshal([]byte(out), &got); decodeErr != nil {
+				t.Fatal(decodeErr)
+			}
+			if tc.over {
+				if err == nil || !strings.Contains(got.Error, "max_records") || len(got.Rows) != 0 {
+					t.Fatalf("want max_records error without partial rows, got %s, %v", out, err)
+				}
+			} else if err != nil || len(got.Rows) != 2 {
+				t.Fatalf("want two rows, got %s, %v", out, err)
+			}
+		})
+	}
+}
+
+func TestExeSQL_ResultByteLimit(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, query string
+		want        string
+	}{
+		{"escaped and duplicate keys", "SELECT mixed; SELECT more",
+			`{"columns":["x_1","x","id"],"rows":[{"x":"\u003c\u0026","x_1":"北\n京"},{"id":9007199254740993,"x":null}]}`},
+		{"no records", "SELECT empty",
+			`{"columns":["a\"b"],"rows":[{"content":"No record in the database!"}],"message_rows":[0]}`},
+		{"partial driver failure", "SELECT more; SELECT broken; SELECT more",
+			`{"columns":["id","x"],"rows":[{"id":9007199254740993,"x":null},{"content":"SQL Execution Failed: SELECT broken\nread error"},{"id":9007199254740993,"x":null}],"message_rows":[1]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, limit := range []int{len(tc.want) + 1, len(tc.want), len(tc.want) - 1} {
+				dialer, mock, cleanup := sqlmockDialer(t)
+				defer cleanup()
+				for stmt := range strings.SplitSeq(tc.query, "; ") {
+					var rows *sqlmock.Rows
+					switch stmt {
+					case "SELECT mixed":
+						rows = sqlmock.NewRows([]string{"x", "x"}).AddRow([]byte("北\n京"), "<&")
+					case "SELECT more":
+						rows = sqlmock.NewRows([]string{"id", "x"}).AddRow(int64(9007199254740993), nil)
+					case "SELECT empty":
+						rows = sqlmock.NewRows([]string{`a"b`})
+					case "SELECT broken":
+						rows = sqlmock.NewRows([]string{"discard"}).AddRow("lost").AddRow("bad").RowError(1, errors.New("read error"))
+					}
+					mock.ExpectQuery(stmt).WillReturnRows(rows).RowsWillBeClosed()
+				}
+				mock.ExpectClose()
+				conn, err := NewExeSQLConnParams(map[string]any{
+					"database": "test", "username": "u", "host": "1.1.1.1", "max_result_bytes": float64(limit),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				tool := NewExeSQLTool(conn).WithExeSQLDialer(dialer)
+				out, err := tool.InvokableRun(t.Context(), `{"sql":"`+tc.query+`","max_result_bytes":9999}`)
+				if check := mock.ExpectationsWereMet(); check != nil {
+					t.Fatal(check)
+				}
+				if limit < len(tc.want) {
+					if !errors.Is(err, errExeSQLByteLimit) || out != exesqlErrorResult(errExeSQLByteLimit) {
+						t.Fatalf("limit %d: want byte limit error, got %s, %v", limit, out, err)
+					}
+				} else if err != nil || out != tc.want {
+					t.Fatalf("limit %d: got %s, %v, want %s", limit, out, err, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestExeSQL_OversizedCellStopsBatch(t *testing.T) {
+	t.Parallel()
+	dialer, mock, cleanup := sqlmockDialer(t)
+	defer cleanup()
+	mock.ExpectQuery("SELECT val").WillReturnRows(sqlmock.NewRows([]string{"val"}).
+		AddRow([]byte(strings.Repeat("z", 128))).AddRow("unread")).RowsWillBeClosed()
+	mock.ExpectClose()
+
+	conn := testConn()
+	conn.MaxResultBytes = 64
+	out, err := NewExeSQLTool(conn).WithExeSQLDialer(dialer).InvokableRun(t.Context(), `{"sql":"SELECT val; SELECT unused"}`)
+	if !errors.Is(err, errExeSQLByteLimit) || out != exesqlErrorResult(errExeSQLByteLimit) {
+		t.Fatalf("want byte limit error, got %s, %v", out, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExeSQL_ConnectionAvailableAfterAbort(t *testing.T) {
+	t.Parallel()
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+
+	for _, tc := range []struct {
+		name, query string
+		want        error
+	}{
+		{"rows", "SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3", errExeSQLRowLimit},
+		{"bytes", "SELECT zeroblob(128) AS val UNION ALL SELECT NULL", errExeSQLByteLimit},
+		{"cancelled", "SELECT 1; SELECT 2", context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.want == context.Canceled {
+				cancel()
+			}
+
+			res, err := exesqlExecute(ctx, db, tc.query, "mysql", 1, 64)
+			if !errors.Is(err, tc.want) || res != nil {
+				t.Fatalf("want %v and no result, got %v, %v", tc.want, res, err)
+			}
+			if n := db.Stats().InUse; n != 0 {
+				t.Fatalf("%d connections still in use", n)
+			}
+
+			// A leaked cursor would block the only connection.
+			next, stop := context.WithTimeout(t.Context(), 3*time.Second)
+			defer stop()
+			res, err = exesqlExecute(next, db, "SELECT 42 AS n", "mysql", 1, 64)
+			if err != nil || len(res.Rows) != 1 || string(res.Rows[0]) != `{"n":42}` {
+				t.Fatalf("subsequent query: %v, %v", res, err)
+			}
+		})
+	}
+}
+
+// Wrap just the first SQLite cursor so cancellation occurs between rows,
+// without a timer racing the query or a process-wide driver registration.
+type exesqlCancelConnector struct {
+	cancel  context.CancelFunc
+	queries []string
+}
+
+func (c *exesqlCancelConnector) Driver() driver.Driver { return &sqlite.Driver{} }
+
+func (c *exesqlCancelConnector) Connect(context.Context) (driver.Conn, error) {
+	conn, err := c.Driver().Open(":memory:")
+	if err != nil {
+		return nil, err
+	}
+	return exesqlCancelConn{Conn: conn, owner: c}, nil
+}
+
+type exesqlCancelConn struct {
+	driver.Conn
+	owner *exesqlCancelConnector
+}
+
+func (c exesqlCancelConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	c.owner.queries = append(c.owner.queries, query)
+	rows, err := c.Conn.(driver.QueryerContext).QueryContext(ctx, query, args)
+	if err != nil || len(c.owner.queries) != 1 {
+		return rows, err
+	}
+	return &exesqlCancelRows{Rows: rows, cancel: c.owner.cancel}, nil
+}
+
+type exesqlCancelRows struct {
+	driver.Rows
+	cancel context.CancelFunc
+	read   bool
+}
+
+func (r *exesqlCancelRows) Next(dest []driver.Value) error {
+	if r.read {
+		r.cancel()
+		return context.Canceled
+	}
+	err := r.Rows.Next(dest)
+	r.read = err == nil
+	return err
+}
+
+func TestExeSQL_CancelBetweenRows(t *testing.T) {
+	t.Parallel()
+	deadline, stop := context.WithTimeout(t.Context(), 3*time.Second)
+	defer stop()
+	ctx, cancel := context.WithCancel(deadline)
+	defer cancel()
+	connector := &exesqlCancelConnector{cancel: cancel}
+	db := sql.OpenDB(connector)
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+
+	const first = "SELECT 1 AS n UNION ALL SELECT 2"
+	res, err := exesqlExecute(ctx, db, first+"; SELECT 3", "mysql", 10, 1024)
+	if !errors.Is(err, context.Canceled) || res != nil {
+		t.Fatalf("want cancellation with no partial rows, got %v, %v", res, err)
+	}
+	if !reflect.DeepEqual(connector.queries, []string{first}) {
+		t.Fatalf("queries after cancellation: %v", connector.queries)
+	}
+	if n := db.Stats().InUse; n != 0 {
+		t.Fatalf("%d connections still in use", n)
+	}
+	res, err = exesqlExecute(deadline, db, "SELECT 42 AS n", "mysql", 1, 64)
+	if err != nil || len(res.Rows) != 1 || string(res.Rows[0]) != `{"n":42}` {
+		t.Fatalf("subsequent query: %v, %v", res, err)
 	}
 }
 

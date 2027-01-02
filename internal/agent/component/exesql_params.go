@@ -82,6 +82,10 @@ func validateExeSQLParams(params map[string]any, draft bool) error {
 		}
 	}
 
+	if maxBytes, present := params["max_result_bytes"]; present && !isPositiveInteger(maxBytes) {
+		return fmt.Errorf("Maximum result size %v not supported, should be positive integer", maxBytes)
+	}
+
 	// Never allow connections aimed at RAGFlow's own metadata database.
 	if trimmedDBString(params["database"]) == "rag_flow" &&
 		(trimmedDBString(params["host"]) == "ragflow-mysql" || trimmedDBString(params["password"]) == "infini_rag_flow") {

@@ -73,6 +73,8 @@ import (
 //   - ErrExeSQLUnsupportedDB: db_type is one we have not ported yet
 //     (trino, IBM DB2).
 var (
+	errExeSQLRowLimit  = errors.New("ExeSQL: result exceeds max_records")
+	errExeSQLByteLimit = errors.New("ExeSQL: result exceeds max_result_bytes")
 	ErrExeSQLNotSelect = errors.New(
 		"ExeSQL: only SELECT statements are allowed; " +
 			"INSERT/UPDATE/DELETE/DDL is rejected for safety",
@@ -89,33 +91,36 @@ const (
 	exesqlToolName        = "execute_sql"
 	exesqlToolDescription = "This is a tool that can execute SQL."
 
-	exesqlDefaultSQL        = "{sys.query}"
-	exesqlDefaultDBType     = "mysql"
-	exesqlDefaultPort       = 3306
-	exesqlDefaultMaxRecords = 1024
-	exesqlDefaultTimeout    = 60 * time.Second
+	exesqlDefaultSQL            = "{sys.query}"
+	exesqlDefaultDBType         = "mysql"
+	exesqlDefaultPort           = 3306
+	exesqlDefaultMaxRecords     = 1024
+	exesqlDefaultMaxResultBytes = 8 << 20
+	exesqlDefaultTimeout        = 60 * time.Second
 )
 
 // exesqlConnParams holds the ExeSQL connection and query configuration. SQL
 // is the only model-emitted runtime input; the remaining fields are Canvas
 // node configuration and are not exposed from Info.
 type exesqlConnParams struct {
-	SQL        string `json:"sql" doc:"The SQL statement to execute. Must be a SELECT (read-only)." required:"true"`
-	DBType     string `json:"db_type" schema:"-"` // mysql | postgres | mariadb | mssql | oceanbase
-	Database   string `json:"database" schema:"-"`
-	Username   string `json:"username" schema:"-"`
-	Host       string `json:"host" schema:"-"`
-	Port       int    `json:"port" schema:"-"`
-	Password   string `json:"password" schema:"-"`
-	MaxRecords int    `json:"max_records" schema:"-"`
+	SQL            string `json:"sql" doc:"The SQL statement to execute. Must be a SELECT (read-only)." required:"true"`
+	DBType         string `json:"db_type" schema:"-"` // mysql | postgres | mariadb | mssql | oceanbase
+	Database       string `json:"database" schema:"-"`
+	Username       string `json:"username" schema:"-"`
+	Host           string `json:"host" schema:"-"`
+	Port           int    `json:"port" schema:"-"`
+	Password       string `json:"password" schema:"-"`
+	MaxRecords     int    `json:"max_records" schema:"-"`
+	MaxResultBytes int    `json:"max_result_bytes" schema:"-"`
 }
 
 func defaultExeSQLConnParams() exesqlConnParams {
 	return exesqlConnParams{
-		SQL:        exesqlDefaultSQL,
-		DBType:     exesqlDefaultDBType,
-		Port:       exesqlDefaultPort,
-		MaxRecords: exesqlDefaultMaxRecords,
+		SQL:            exesqlDefaultSQL,
+		DBType:         exesqlDefaultDBType,
+		Port:           exesqlDefaultPort,
+		MaxRecords:     exesqlDefaultMaxRecords,
+		MaxResultBytes: exesqlDefaultMaxResultBytes,
 	}
 }
 
@@ -160,6 +165,9 @@ func NewExeSQLConnParams(params map[string]any) (ExeSQLConnParams, error) {
 	} else if v, ok := intParam(params, "top_n"); ok {
 		conn.MaxRecords = v
 	}
+	if v, ok := intParam(params, "max_result_bytes"); ok && v > 0 {
+		conn.MaxResultBytes = v
+	}
 	if conn.DBType == "" || conn.Host == "" || conn.Username == "" || conn.Database == "" {
 		return conn, fmt.Errorf("%w: missing required connection params (db_type/host/database/username)", ErrExeSQLNoCredentials)
 	}
@@ -172,20 +180,54 @@ type exesqlArgs struct {
 	SQL string `json:"sql"`
 }
 
-// exesqlResult is the JSON envelope returned to the model (`rows` / `_ERROR`).
-// `Columns` lists the columns of every statement and lets the caller preserve
-// order even when `Rows` is empty.
-// `MessageRows` holds the indexes of the `Rows` that are messages, not data.
+// exesqlResult is the JSON envelope returned to the model. Keep only
+// encoded rows. The bytes we charge are also the bytes we return.
 type exesqlResult struct {
-	Columns     []string         `json:"columns,omitempty"`
-	Rows        []map[string]any `json:"rows,omitempty"`
-	MessageRows []int            `json:"message_rows,omitempty"`
-	Error       string           `json:"_ERROR,omitempty"`
+	Columns     []string          `json:"columns,omitempty"`
+	Rows        []json.RawMessage `json:"rows,omitempty"`
+	MessageRows []int             `json:"message_rows,omitempty"`
+	Error       string            `json:"_ERROR,omitempty"`
+
+	bytesLeft int
 }
 
-func (r *exesqlResult) addMessage(message string) {
-	r.MessageRows = append(r.MessageRows, len(r.Rows))
-	r.Rows = append(r.Rows, map[string]any{"content": message})
+// A successful result always has rows (possibly the no-record message).
+// Charge each array's key and brackets once, then one comma per extra
+// item. The optional arrays each account for their own separating comma.
+func (r *exesqlResult) chargeItem(size, count int, first string) error {
+	overhead := 1
+	if count == 0 {
+		overhead = len(first)
+	}
+	if size > r.bytesLeft-overhead {
+		return errExeSQLByteLimit
+	}
+	r.bytesLeft -= size + overhead
+	return nil
+}
+
+func (r *exesqlResult) addRow(row map[string]any) error {
+	encoded, err := json.Marshal(row)
+	if err != nil {
+		return fmt.Errorf("exesql: marshal row: %w", err)
+	}
+	if err := r.chargeItem(len(encoded), len(r.Rows), `"rows":[]`); err != nil {
+		return err
+	}
+	r.Rows = append(r.Rows, encoded)
+	return nil
+}
+
+func (r *exesqlResult) addMessage(message string) error {
+	if len(message) > r.bytesLeft {
+		return errExeSQLByteLimit
+	}
+	index := len(r.Rows)
+	if err := r.chargeItem(len(strconv.Itoa(index)), len(r.MessageRows), `,"message_rows":[]`); err != nil {
+		return err
+	}
+	r.MessageRows = append(r.MessageRows, index)
+	return r.addRow(map[string]any{"content": message})
 }
 
 // exesqlDialer abstracts `sql.Open` for test injection. Production code
@@ -233,8 +275,11 @@ func NewExeSQLTool(conn exesqlConnParams) *ExeSQLTool {
 	if conn.Port == 0 {
 		conn.Port = defaults.Port
 	}
-	if conn.MaxRecords == 0 {
+	if conn.MaxRecords <= 0 {
 		conn.MaxRecords = defaults.MaxRecords
+	}
+	if conn.MaxResultBytes <= 0 {
+		conn.MaxResultBytes = defaults.MaxResultBytes
 	}
 	return &ExeSQLTool{
 		conn:   conn,
@@ -343,7 +388,7 @@ func (e *ExeSQLTool) InvokableRun(ctx context.Context, argumentsInJSON string, _
 			fmt.Errorf("exesql: ping: %w", err)
 	}
 
-	res, err := exesqlExecute(ctx, db, args.SQL, conn.DBType, conn.MaxRecords)
+	res, err := exesqlExecute(ctx, db, args.SQL, conn.DBType, conn.MaxRecords, conn.MaxResultBytes)
 	if err != nil {
 		return exesqlErrorResult(err), err
 	}
@@ -462,83 +507,138 @@ func exesqlRowColumns(columnNames []string, row map[string]any) []string {
 // each statement independently. A failing statement is recorded as an
 // error entry but does not abort subsequent statements — this is
 // the same isolation guarantee the Python tool provides so that
-// earlier results survive a bad statement later in the batch.
-func exesqlExecute(ctx context.Context, db *sql.DB, sqlText, dbType string, maxRows int) (*exesqlResult, error) {
-	stmts := splitSQLStatements(sqlText, dbType)
-	res := &exesqlResult{}
-	for _, stmt := range stmts {
-		stmt = stripChunkIDMarkers(stmt)
-		stmt = strings.TrimSpace(stmt)
+// earlier results survive a bad statement later in the batch. The result
+// limit applies to the entire invocation, including statement errors.
+func exesqlExecute(ctx context.Context, db *sql.DB, sqlText, dbType string, maxRows, maxBytes int) (*exesqlResult, error) {
+	res := exesqlResult{bytesLeft: maxBytes - len("{}")}
+	seen := make(map[string]bool)
+	for _, stmt := range splitSQLStatements(sqlText, dbType) {
+		stmt = strings.TrimSpace(stripChunkIDMarkers(stmt))
 		if stmt == "" {
 			continue
 		}
-		cols, rows, err := exesqlQueryOne(ctx, db, stmt, maxRows)
+		// Stage only appends. A driver error partway through a statement
+		// must discard both its rows and their charges, keeping prior results.
+		next := res
+		err := exesqlQueryOne(ctx, db, stmt, &next, seen, maxRows)
+		// A cancelled invocation must not turn into one message per
+		// remaining statement or mask cancellation with a limit error.
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err != nil {
-			// Keep going; the Python tool appends {"content": msg}
-			// and continues with the next statement.
-			res.addMessage("SQL Execution Failed: " + stmt + "\n" + err.Error())
+			if errors.Is(err, errExeSQLByteLimit) {
+				return nil, errExeSQLByteLimit
+			}
+			if errors.Is(err, errExeSQLRowLimit) || len(res.Rows) == maxRows {
+				return nil, errExeSQLRowLimit
+			}
+			clear(next.Rows[len(res.Rows):])
+			clear(next.Columns[len(res.Columns):])
+			if err := res.addMessage("SQL Execution Failed: " + stmt + "\n" + err.Error()); err != nil {
+				return nil, err
+			}
 			continue
 		}
-		if len(res.Columns) == 0 {
-			res.Columns = cols
-		} else {
-			for _, col := range cols {
-				if !slices.Contains(res.Columns, col) {
-					res.Columns = append(res.Columns, col)
-				}
-			}
+		for _, col := range next.Columns[len(res.Columns):] {
+			seen[col] = true
 		}
-		res.Rows = append(res.Rows, rows...)
+		res = next
 	}
 	if len(res.Rows) == 0 {
-		// Mirror the Python tool's "no record" sentinel so downstream
-		// nodes (VariableAggregator, Message) can match on it.
-		// Trigger on zero row data; keep any columns that the first
-		// statement populated so the schema survives.
-		res.addMessage("No record in the database!")
+		// Keep the schema and the Python tool's no-record sentinel.
+		if err := res.addMessage("No record in the database!"); err != nil {
+			return nil, err
+		}
 	}
-	return res, nil
+	return &res, nil
 }
 
-// exesqlQueryOne runs a single statement and returns columns + rows.
-// Rows are returned as column→value maps with `time.Time` flattened
-// to "YYYY-MM-DD" (Python pandas `.dt.strftime('%Y-%m-%d')` parity).
-func exesqlQueryOne(ctx context.Context, db *sql.DB, stmt string, maxRows int) ([]string, []map[string]any, error) {
-	rows, err := db.QueryContext(ctx, stmt)
+// exesqlQueryOne appends a statement's columns and encoded rows. The caller
+// commits them only when the cursor completes successfully.
+func exesqlQueryOne(ctx context.Context, db *sql.DB, stmt string, res *exesqlResult, seen map[string]bool, maxRows int) error {
+	queryCtx, cancel := context.WithCancel(ctx)
+	rows, err := db.QueryContext(queryCtx, stmt)
 	if err != nil {
-		return nil, nil, err
+		cancel()
+		return err
 	}
-	defer rows.Close()
+	defer func() {
+		// Signal the driver before closing a cursor with unread rows.
+		cancel()
+		rows.Close()
+	}()
 
 	cols, err := rows.Columns()
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
 	cols = exesqlColumnNames(cols)
+	for _, col := range cols {
+		if seen[col] {
+			continue
+		}
+		if len(col) > res.bytesLeft {
+			return errExeSQLByteLimit
+		}
+		encoded, err := json.Marshal(col)
+		if err != nil {
+			return err
+		}
+		if err := res.chargeItem(len(encoded), len(res.Columns), `,"columns":[]`); err != nil {
+			return err
+		}
+		res.Columns = append(res.Columns, col)
+	}
 
-	out := make([]map[string]any, 0, 16)
+	var remaining int
+	cells := make([]exesqlCell, len(cols))
+	ptrs := make([]any, len(cols))
+	for i := range cells {
+		cells[i].remaining = &remaining
+		ptrs[i] = &cells[i]
+	}
 	for rows.Next() {
-		if len(out) >= maxRows {
-			break
+		// An empty result after the last allowed row still fits. Only
+		// reject the batch if the driver actually has another row.
+		if len(res.Rows) >= maxRows {
+			return errExeSQLRowLimit
 		}
-		raw := make([]any, len(cols))
-		ptrs := make([]any, len(cols))
-		for i := range raw {
-			ptrs[i] = &raw[i]
-		}
+		remaining = res.bytesLeft
 		if err := rows.Scan(ptrs...); err != nil {
-			return nil, nil, err
+			return err
 		}
 		row := make(map[string]any, len(cols))
 		for i, c := range cols {
-			row[c] = exesqlNormalizeCell(raw[i])
+			row[c] = cells[i].value
 		}
-		out = append(out, row)
+		if err := res.addRow(row); err != nil {
+			return err
+		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, nil, err
+	return rows.Err()
+}
+
+// Scanning into *any would copy a driver's []byte before we can reject
+// it. Check a lower bound across all cells before copying text. addRow
+// then charges the exact JSON size including keys, quotes and escapes.
+type exesqlCell struct {
+	value     any
+	remaining *int
+}
+
+func (c *exesqlCell) Scan(src any) error {
+	switch v := src.(type) {
+	case []byte:
+		*c.remaining -= len(v)
+	case string:
+		*c.remaining -= len(v)
 	}
-	return cols, out, nil
+	if *c.remaining < 0 {
+		return errExeSQLByteLimit
+	}
+	c.value = exesqlNormalizeCell(src)
+	return nil
 }
 
 // Keep the last occurrence under the original key, as existing row lookups

@@ -47,14 +47,15 @@ func TestNewExeSQLConnParams_RequiredFields(t *testing.T) {
 // TestNewExeSQLConnParams_AllFields: full params map decodes correctly.
 func TestNewExeSQLConnParams_AllFields(t *testing.T) {
 	conn, err := NewExeSQLConnParams(map[string]any{
-		"sql":         "SELECT 1",
-		"db_type":     "postgres",
-		"host":        "db.example.com",
-		"port":        5432,
-		"database":    "ragflow",
-		"username":    "rag",
-		"password":    "secret",
-		"max_records": 100,
+		"sql":              "SELECT 1",
+		"db_type":          "postgres",
+		"host":             "db.example.com",
+		"port":             5432,
+		"database":         "ragflow",
+		"username":         "rag",
+		"password":         "secret",
+		"max_records":      100,
+		"max_result_bytes": 4096,
 	})
 	if err != nil {
 		t.Fatalf("NewExeSQLConnParams: %v", err)
@@ -83,6 +84,9 @@ func TestNewExeSQLConnParams_AllFields(t *testing.T) {
 	if conn.MaxRecords != 100 {
 		t.Errorf("MaxRecords=%d, want 100", conn.MaxRecords)
 	}
+	if conn.MaxResultBytes != 4096 {
+		t.Errorf("MaxResultBytes=%d, want 4096", conn.MaxResultBytes)
+	}
 }
 
 func TestNewExeSQLConnParams_PythonDefaults(t *testing.T) {
@@ -106,6 +110,9 @@ func TestNewExeSQLConnParams_PythonDefaults(t *testing.T) {
 	if conn.MaxRecords != 1024 {
 		t.Errorf("MaxRecords=%d, want 1024", conn.MaxRecords)
 	}
+	if conn.MaxResultBytes != 8<<20 {
+		t.Errorf("MaxResultBytes=%d, want 8 MiB", conn.MaxResultBytes)
+	}
 	if conn.Database != "demo" || conn.Username != "ragflow" || conn.Host != "db.example.com" || conn.Password != "" {
 		t.Errorf("unexpected connection fields: %+v", conn)
 	}
@@ -113,14 +120,15 @@ func TestNewExeSQLConnParams_PythonDefaults(t *testing.T) {
 
 func TestExeSQLConnParams_JSONTags(t *testing.T) {
 	raw, err := json.Marshal(exesqlConnParams{
-		SQL:        "SELECT 1",
-		DBType:     "mysql",
-		Database:   "demo",
-		Username:   "ragflow",
-		Host:       "db.example.com",
-		Port:       3306,
-		Password:   "secret",
-		MaxRecords: 1024,
+		SQL:            "SELECT 1",
+		DBType:         "mysql",
+		Database:       "demo",
+		Username:       "ragflow",
+		Host:           "db.example.com",
+		Port:           3306,
+		Password:       "secret",
+		MaxRecords:     1024,
+		MaxResultBytes: 4096,
 	})
 	if err != nil {
 		t.Fatalf("json.Marshal: %v", err)
@@ -129,7 +137,7 @@ func TestExeSQLConnParams_JSONTags(t *testing.T) {
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		t.Fatalf("json.Unmarshal: %v", err)
 	}
-	want := []string{"sql", "db_type", "database", "username", "host", "port", "password", "max_records"}
+	want := []string{"sql", "db_type", "database", "username", "host", "port", "password", "max_records", "max_result_bytes"}
 	if len(fields) != len(want) {
 		t.Fatalf("JSON fields = %v", fields)
 	}

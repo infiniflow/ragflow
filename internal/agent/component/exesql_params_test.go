@@ -24,13 +24,14 @@ import (
 func TestValidateDynamicEntriesExeSQL(t *testing.T) {
 	valid := dslWithComponents(
 		componentDSL("ExeSQL", map[string]any{
-			"db_type":     "mysql",
-			"database":    "orders",
-			"username":    "report",
-			"host":        "10.0.0.5",
-			"port":        3306,
-			"password":    "secret",
-			"max_records": 100,
+			"db_type":          "mysql",
+			"database":         "orders",
+			"username":         "report",
+			"host":             "10.0.0.5",
+			"port":             3306,
+			"password":         "secret",
+			"max_records":      100,
+			"max_result_bytes": 2048,
 		}),
 	)
 	if err := ValidateDynamicEntries(valid); err != nil {
@@ -130,6 +131,11 @@ func TestValidateDynamicEntriesExeSQL(t *testing.T) {
 			"fractional port",
 			componentDSL("ExeSQL", map[string]any{"db_type": "mysql", "database": "d", "username": "u", "host": "h", "password": "p", "port": 3306.5}),
 			"[ExeSQL] IP Port 3306.5 not supported, should be positive integer",
+		},
+		{
+			"fractional max_result_bytes",
+			componentDSL("ExeSQL", map[string]any{"db_type": "mysql", "database": "d", "username": "u", "host": "h", "password": "p", "max_result_bytes": 1.5}),
+			"[ExeSQL] Maximum result size 1.5 not supported, should be positive integer",
 		},
 		{
 			"negative max_records",
