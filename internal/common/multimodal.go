@@ -224,6 +224,7 @@ func ConvertLastUserMsgToMultimodal(msg map[string]interface{}, imageAttachments
 	}
 
 	// Build ContentPart slice.
+	normalizedFactory := strings.ToLower(strings.TrimSpace(factory))
 	parts := make([]ContentPart, 0, 1+len(allImageURLs))
 	if textPart != "" {
 		parts = append(parts, ContentPart{Type: "text", Text: textPart})
@@ -235,9 +236,9 @@ func ConvertLastUserMsgToMultimodal(msg map[string]interface{}, imageAttachments
 		}
 		// OpenAI / default: pass the raw URL through (provider accepts
 		// both data: and http(s):). Anthropic / Gemini need a Source.
-		if factory == "anthropic" || factory == "gemini" {
+		if normalizedFactory == "anthropic" || normalizedFactory == "gemini" {
 			parts = append(parts, ContentPart{
-				Type:   pickImageType(factory),
+				Type:   pickImageType(normalizedFactory),
 				Source: &src,
 			})
 		} else {
@@ -249,7 +250,7 @@ func ConvertLastUserMsgToMultimodal(msg map[string]interface{}, imageAttachments
 	}
 
 	// Render to the driver's wire format.
-	rendered, err := RenderContentPartsForFactory(parts, factory)
+	rendered, err := RenderContentPartsForFactory(parts, normalizedFactory)
 	if err != nil {
 		return nil, err
 	}
@@ -262,7 +263,7 @@ func ConvertLastUserMsgToMultimodal(msg map[string]interface{}, imageAttachments
 }
 
 func pickImageType(factory string) string {
-	if factory == "gemini" {
+	if strings.ToLower(strings.TrimSpace(factory)) == "gemini" {
 		return "inline_data"
 	}
 	return "image"
@@ -278,7 +279,7 @@ func pickImageType(factory string) string {
 // The return value is suitable for direct assignment to a Message's
 // `Content` field (`interface{}`).
 func RenderContentPartsForFactory(parts []ContentPart, factory string) (interface{}, error) {
-	factory = strings.ToLower(factory)
+	factory = strings.ToLower(strings.TrimSpace(factory))
 	switch factory {
 	case "gemini":
 		out := make([]map[string]interface{}, 0, len(parts))
@@ -321,9 +322,22 @@ func RenderContentPartsForFactory(parts []ContentPart, factory string) (interfac
 				if p.Source == nil {
 					return nil, fmt.Errorf("anthropic image part missing source")
 				}
+				var source map[string]interface{}
+				if p.Source.Type == "url" {
+					source = map[string]interface{}{
+						"type": "url",
+						"url":  p.Source.URL,
+					}
+				} else {
+					source = map[string]interface{}{
+						"type":       p.Source.Type,
+						"media_type": p.Source.MediaType,
+						"data":       p.Source.Data,
+					}
+				}
 				out = append(out, map[string]interface{}{
 					"type":   "image",
-					"source": p.Source,
+					"source": source,
 				})
 			}
 		}
