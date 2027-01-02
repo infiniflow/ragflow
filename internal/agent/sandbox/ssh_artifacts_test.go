@@ -262,10 +262,22 @@ func TestSSHCollectArtifacts_RegularFilesAndNestedDirectories(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(root, "sub", "report\tfinal.json"), []byte(`{"tab":true}`), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		want = append(want, struct {
-			name string
-			body string
-		}{name: "sub/report\tfinal.json", body: `{"tab":true}`})
+		if err := os.MkdirAll(filepath.Join(root, "sub\r"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "sub\r", "cr.csv"), []byte("x\n1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want,
+			struct {
+				name string
+				body string
+			}{name: "sub/report\tfinal.json", body: `{"tab":true}`},
+			struct {
+				name string
+				body string
+			}{name: "sub\r/cr.csv", body: "x\n1\n"},
+		)
 	}
 
 	client := newSSHCommandTestClient(t, gnuFindArtifactExec)

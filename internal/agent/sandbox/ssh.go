@@ -737,8 +737,7 @@ func (p *SSHProvider) remoteListDir(ctx context.Context, client *ssh.Client, rem
 	}
 	prefix := strings.TrimRight(remotePath, "/") + "/"
 	var out []remoteEntry
-	for _, line := range strings.Split(strings.TrimRight(stdout, "\r\n"), "\n") {
-		line = strings.TrimRight(line, "\r")
+	for _, line := range strings.Split(strings.TrimRight(stdout, "\n"), "\n") {
 		if line == "" {
 			continue
 		}
