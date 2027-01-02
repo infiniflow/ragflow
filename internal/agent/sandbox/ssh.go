@@ -50,6 +50,7 @@ import (
 	"path"
 	"path/filepath"
 	"ragflow/internal/common"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -68,6 +69,7 @@ const (
 	sshDefaultMaxOutput    = 1 << 20
 	sshDefaultMaxArtifacts = 20
 	sshDefaultMaxArtifact  = 10 << 20
+	sshMaxArtifactDepth    = 16
 	sshDefaultPythonBin    = "python3"
 	sshDefaultNodeBin      = "node"
 	sshDefaultWorkDir      = "/tmp"
@@ -707,20 +709,17 @@ func (p *SSHProvider) remoteReadFile(ctx context.Context, client *ssh.Client, re
 	return stdout, nil
 }
 
-// remoteListDir lists a remote directory's entries. The format
-// is `name<TAB>size<TAB>mode` per line, sorted lexically by the
-// remote `find` call. We use `find` rather than `ls -la` because
-// its output is unambiguous across distros (no header rows).
+// remoteListDir lists a remote directory's direct children sorted lexically by
+// name. The format is `path<TAB>size<TAB>type` per line, where `type` is GNU
+// find's `%y` file-type code (`f` regular file, `d` directory, `l` symlink,
+// etc.). We use `find` rather than `ls -la` because its output is unambiguous
+// across distros (no header rows).
 func (p *SSHProvider) remoteListDir(ctx context.Context, client *ssh.Client, remotePath string) ([]remoteEntry, error) {
-	// -mindepth 1 / -maxdepth 1: only direct children, not
-	// the dir itself. -printf 'P\t%s\t%m\n' is the GNU find
-	// format; the leading P is a literal path placeholder
-	// filled in below. -print0 + IFS split is more robust
-	// but adds complexity; for the artifact collection use
-	// case filenames don't contain newlines, so the simpler
-	// format is fine.
+	// -mindepth 1 / -maxdepth 1: only direct children, not the dir itself.
+	// %y emits the entry's POSIX file type without following symlinks (unlike
+	// %m, which prints only permission bits and omits S_IFMT).
 	cmd := fmt.Sprintf(
-		"find %s -mindepth 1 -maxdepth 1 -printf '%%p\\t%%s\\t%%m\\n'",
+		"find %s -mindepth 1 -maxdepth 1 -printf '%%p\\t%%s\\t%%y\\n'",
 		shq(remotePath),
 	)
 	stdout, stderr, exitCode, err := p.runRemoteCommand(ctx, client, cmd, p.timeout, p.maxOutputBytes)
@@ -735,6 +734,7 @@ func (p *SSHProvider) remoteListDir(ctx context.Context, client *ssh.Client, rem
 		}
 		return nil, fmt.Errorf("find %s: exit=%d stderr=%q", remotePath, exitCode, stderr)
 	}
+	prefix := strings.TrimRight(remotePath, "/") + "/"
 	var out []remoteEntry
 	for _, line := range strings.Split(strings.TrimSpace(stdout), "\n") {
 		if line == "" {
@@ -744,11 +744,17 @@ func (p *SSHProvider) remoteListDir(ctx context.Context, client *ssh.Client, rem
 		if len(parts) != 3 {
 			continue
 		}
-		size, _ := strconv.ParseInt(parts[1], 10, 64)
-		mode, _ := strconv.ParseInt(parts[2], 8, 32) // octal mode
-		name := strings.TrimPrefix(parts[0], remotePath+"/")
-		out = append(out, remoteEntry{Name: name, Size: size, Mode: mode})
+		size, err := strconv.ParseInt(parts[1], 10, 64)
+		if err != nil || size < 0 {
+			return nil, fmt.Errorf("invalid artifact size for %q: %q", parts[0], parts[1])
+		}
+		name := strings.TrimPrefix(parts[0], prefix)
+		if name == "" || name == "." || name == ".." || strings.Contains(name, "/") {
+			return nil, fmt.Errorf("invalid artifact entry name: %q", parts[0])
+		}
+		out = append(out, remoteEntry{Name: name, Size: size, Type: strings.TrimSpace(parts[2])})
 	}
+	slices.SortFunc(out, func(a, b remoteEntry) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil
 }
 
@@ -756,54 +762,78 @@ func (p *SSHProvider) remoteListDir(ctx context.Context, client *ssh.Client, rem
 type remoteEntry struct {
 	Name string
 	Size int64
-	Mode int64
+	Type string
 }
 
 // collectArtifacts walks the remote artifacts/ dir and returns
 // the list of files as {name, content_b64, mime_type, size}.
 // Enforces the same limits the local provider does.
 func (p *SSHProvider) collectArtifacts(ctx context.Context, client *ssh.Client, root string) ([]map[string]any, error) {
-	entries, err := p.remoteListDir(ctx, client, root)
-	if err != nil {
+	var out []map[string]any
+	if err := p.collectArtifactsRecursive(ctx, client, root, "", &out, 0); err != nil {
 		return nil, err
 	}
-	var out []map[string]any
+	return out, nil
+}
+
+func (p *SSHProvider) collectArtifactsRecursive(
+	ctx context.Context,
+	client *ssh.Client,
+	currentDir, relativeDir string,
+	out *[]map[string]any,
+	depth int,
+) error {
+	if depth > sshMaxArtifactDepth {
+		return fmt.Errorf("artifact directory nesting exceeds %d levels: %s", sshMaxArtifactDepth, relativeDir)
+	}
+	entries, err := p.remoteListDir(ctx, client, currentDir)
+	if err != nil {
+		return err
+	}
 	for _, e := range entries {
-		remote := path.Join(root, e.Name)
-		// Mode bits: S_ISDIR = 0o040000, S_ISREG = 0o100000.
-		if e.Mode&0o170000 == 0o040000 {
-			sub, err := p.collectArtifacts(ctx, client, remote)
-			if err != nil {
-				return nil, err
+		remote := path.Join(currentDir, e.Name)
+		relPath := path.Join(relativeDir, e.Name)
+		switch e.Type {
+		case "d":
+			if err := p.collectArtifactsRecursive(ctx, client, remote, relPath, out, depth+1); err != nil {
+				return err
 			}
-			out = append(out, sub...)
 			continue
+		case "f":
+		case "l":
+			return fmt.Errorf("artifact symlinks are not allowed: %s", relPath)
+		default:
+			return fmt.Errorf("unsupported artifact entry: %s", relPath)
 		}
-		if e.Mode&0o170000 != 0o100000 {
-			return nil, fmt.Errorf("unsupported artifact entry: %s", e.Name)
-		}
-		if len(out) >= p.maxArtifacts {
-			return nil, fmt.Errorf("ssh execution produced more than %d artifacts", p.maxArtifacts)
+		if len(*out) >= p.maxArtifacts {
+			return fmt.Errorf("ssh execution produced more than %d artifacts", p.maxArtifacts)
 		}
 		if e.Size > int64(p.maxArtifactBytes) {
-			return nil, fmt.Errorf("artifact exceeds %d bytes: %s", p.maxArtifactBytes, e.Name)
+			return fmt.Errorf("artifact exceeds %d bytes: %s", p.maxArtifactBytes, relPath)
 		}
 		ext := strings.ToLower(path.Ext(e.Name))
 		if _, ok := allowedArtifactExts[ext]; !ok {
-			return nil, fmt.Errorf("unsupported artifact type: %s", e.Name)
+			return fmt.Errorf("unsupported artifact type: %s", relPath)
 		}
 		body, err := p.remoteReadFile(ctx, client, remote)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		out = append(out, map[string]any{
-			"name":        e.Name,
+		if len(body) > p.maxArtifactBytes {
+			return fmt.Errorf("artifact exceeds %d bytes: %s", p.maxArtifactBytes, relPath)
+		}
+		mimeType := mime.TypeByExtension(ext)
+		if mimeType == "" {
+			mimeType = "application/octet-stream"
+		}
+		*out = append(*out, map[string]any{
+			"name":        relPath,
 			"content_b64": base64.StdEncoding.EncodeToString([]byte(body)),
-			"mime_type":   mime.TypeByExtension(ext),
-			"size":        e.Size,
+			"mime_type":   mimeType,
+			"size":        int64(len(body)),
 		})
 	}
-	return out, nil
+	return nil
 }
 
 // shq single-quotes a string for POSIX shell inclusion. Embedded
