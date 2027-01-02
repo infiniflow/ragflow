@@ -26,6 +26,7 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -482,6 +483,15 @@ func biff8TestLabel(row, col uint16, text string) []byte {
 	return biff8TestRecord(0x0204, payload)
 }
 
+func biff8TestNumber(row, col uint16, value float64) []byte {
+	payload := make([]byte, 0, 14)
+	payload = binary.LittleEndian.AppendUint16(payload, row)
+	payload = binary.LittleEndian.AppendUint16(payload, col)
+	payload = binary.LittleEndian.AppendUint16(payload, 0) // xf
+	payload = binary.LittleEndian.AppendUint64(payload, math.Float64bits(value))
+	return biff8TestRecord(0x0203, payload)
+}
+
 func biff8TestMergedCells(merges ...biff8MergeRange) []byte {
 	payload := make([]byte, 0, 2+len(merges)*8)
 	payload = binary.LittleEndian.AppendUint16(payload, uint16(len(merges)))
@@ -581,6 +591,38 @@ func TestXLSParser_IgnoresEmbeddedChartCells(t *testing.T) {
 	}
 	if !slices.Equal(data, original) {
 		t.Error("parsing modified the caller's bytes")
+	}
+}
+
+func TestXLSParser_WritesLargeDecimalsInFull(t *testing.T) {
+	data := buildTestBIFF8Workbook(t, []struct {
+		name    string
+		records []byte
+	}{{name: "Ledger", records: slices.Concat(
+		biff8TestLabel(0, 0, "Account"), biff8TestLabel(0, 1, "Balance"),
+		biff8TestLabel(1, 0, "Cash"), biff8TestNumber(1, 1, 8450.25),
+		biff8TestLabel(2, 0, "Receivables"), biff8TestNumber(2, 1, 1234567.89),
+		biff8TestLabel(3, 0, "Loans"), biff8TestNumber(3, 1, -20500000.5),
+		biff8TestLabel(4, 0, "Shares"), biff8TestNumber(4, 1, 1<<53), // whole numbers from 2^53 up are read as float64
+		biff8TestLabel(5, 0, "Daily rate"), biff8TestNumber(5, 1, 0.0000421),
+		biff8TestLabel(6, 0, "Ratio"), biff8TestNumber(6, 1, math.NaN()),
+	)}})
+	res := (&XLSParser{}).ParseWithResult(t.Context(), "ledger.xls", data)
+	if res.Err != nil || len(res.JSON) != 1 {
+		t.Fatalf("ParseWithResult: %d items, error %v", len(res.JSON), res.Err)
+	}
+	want := [][]string{
+		{"Account", "Balance"},
+		{"Cash", "8450.25"},
+		{"Receivables", "1234567.89"},
+		{"Loans", "-20500000.5"},
+		{"Shares", "9007199254740992"},
+		{"Daily rate", "0.0000421"},
+		{"Ratio", "NaN"},
+	}
+	td, _ := res.JSON[0].ToMap()["table"].(*entity.TableData)
+	if got := tableutil.ResolveRows(td, tableutil.RowsTable); !slices.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("rows = %q, want %q", got, want)
 	}
 }
 
