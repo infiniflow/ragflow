@@ -207,6 +207,18 @@ docker compose up -d ragflow-cpu
 
 For source deployments, set `E2B_DOMAIN` in the RAGFlow process environment and restart RAGFlow. This value is not configured in Admin.
 
+### Use an E2B-compatible service
+
+The E2B provider also works with services that implement the E2B API, such as [Anona Compute](https://compute.anonalabs.com/docs/migrate-from-e2b). Set `E2B_DOMAIN` to the domain of the service in the same way, keep **Region** at `us`, and enter the API key of that service as **API Key**:
+
+```bash
+E2B_DOMAIN=compute.anonalabs.com
+```
+
+If `E2B_API_URL` is set in `docker/.env` or in the RAGFlow process environment, remove it before you restart RAGFlow. It overrides `E2B_DOMAIN`, so requests and the API key would go to the old address.
+
+`E2B_DOMAIN` applies to the whole RAGFlow runtime, so one deployment uses either E2B or the compatible service. The service must offer a `base` template with Python 3 and Node.js.
+
 ## Configure Tenki
 
 Create an API key in the [Tenki console](https://app.tenki.cloud). For provider setup, see the [Tenki Sandbox Quickstart](https://tenki.cloud/docs/sandbox/quickstart). Then select **Tenki** in **Admin > Sandbox** and configure:
