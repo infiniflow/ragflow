@@ -17,6 +17,8 @@
 package parser
 
 import (
+	"slices"
+
 	pdflayout "ragflow/internal/deepdoc/parser/pdf/layout"
 	deepdoctype "ragflow/internal/deepdoc/parser/type"
 )
@@ -83,7 +85,15 @@ func removePagelessPDFTOC(result ParseResult, fields []map[string]any) ParseResu
 	}
 	textCount := len(texts)
 	texts = removeContentsTable(texts, isEnglishItems(texts))
-	if len(texts) == 0 || len(texts) == textCount {
+	if len(texts) == textCount {
+		return result
+	}
+	// The heuristic stops at the first entry with a different prefix, so the
+	// remainder of a document that is only a TOC can be more entries.
+	if !slices.ContainsFunc(texts, func(item map[string]any) bool {
+		text := itemText(item)
+		return text != "" && !pdflayout.IsTOCEntryText(text)
+	}) {
 		return result
 	}
 	keep := make(map[int]bool, len(texts))

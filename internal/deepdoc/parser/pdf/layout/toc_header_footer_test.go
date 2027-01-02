@@ -1995,11 +1995,15 @@ func TestTextLineBoxes(t *testing.T) {
 	}{
 		{"short lines", "Contents\n\n  1 Intro ..... 3\n", 2, false},
 		{"long paragraph", prose, 3, true},
+		{"long paragraph cut at spaces", strings.Repeat(strings.Repeat("a", tocMaxProseRunes)+" ", 4), 3, true},
 		{"leader column", leader, 1, false},
 		{"merged TOC block", merged, 1, false},
 		{"merged TOC block after a paragraph", prose + " " + merged, 3 + 6, true},
 		{"one entry after a paragraph", prose + " Intro ........ 3", 3 + 1, true},
 		{"entry with a long title", strings.Repeat("a", tocMaxProseRunes+10) + " ........ 3", 1, false},
+		{"two entries after a paragraph", prose + " Intro ........ 3 Index ........ 9", 3 + 2, true},
+		{"numbered entry with a very long title", "2.1 " + strings.Repeat("a", 2*(tocMaxProseRunes+1)) + " ........ 3", 1, false},
+		{"numbered paragraph before an entry", "2.1 " + prose + prose + " ........ 3", 6 + 1, true},
 		{"entry with a split leader", "Intro " + strings.Repeat("..... ", tocMaxProseRunes) + "3", 1, false},
 	}
 	for _, tc := range cases {

@@ -21,6 +21,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"go.uber.org/zap"
@@ -133,6 +134,9 @@ var (
 	// dotted TOC entry. Such a box is long but carries no body text, so it
 	// must not count as body evidence.
 	tocLeaderOnlyPattern = regexp.MustCompile(`^[.…⋯·\s]+$`)
+	// tocNumberedTitlePattern matches the number that opens an entry title, as
+	// in "3 Scope" or "2.1. Limits".
+	tocNumberedTitlePattern = regexp.MustCompile(`^[0-9]+(\.[0-9]+)*[.)、]?\s`)
 )
 
 // ---------------------------------------------------------------------------
@@ -362,8 +366,21 @@ func TextLineBoxes(page int, text string) []pdf.TextBox {
 	wrap := func(text string) {
 		runes := []rune(text)
 		for len(runes) >= 2*width {
-			add(string(runes[:width]))
-			runes = runes[width:]
+			// shapeOfPage measures a box without its outer spaces, so a line
+			// cut at a space would fall short of the prose length.
+			end := width
+			for end < len(runes) && unicode.IsSpace(runes[end-1]) {
+				end++
+			}
+			next := end
+			for next < len(runes) && unicode.IsSpace(runes[next]) {
+				next++
+			}
+			if len(runes)-next < width {
+				break
+			}
+			add(string(runes[:end]))
+			runes = runes[next:]
 		}
 		add(string(runes))
 	}
@@ -378,10 +395,14 @@ func TextLineBoxes(page int, text string) []pdf.TextBox {
 			// Entry titles are short. A longer stretch before a leader run is
 			// a paragraph sharing the line with the entries, and it must
 			// still count as prose. A line with a single entry may have a
-			// long title, so there the stretch has to fill two lines.
+			// long title, so there the stretch has to fill two lines, or
+			// four when it opens with an entry number.
 			limit := tocMaxProseRunes
 			if !shape.merged {
 				limit = 2*width - 1
+				if tocNumberedTitlePattern.MatchString(line) || chapterEntryPattern.MatchString(line) {
+					limit = 4*width - 1
+				}
 			}
 			parts := tocEntryRunPattern.Split(line, -1)
 			for i, part := range parts {
@@ -460,6 +481,23 @@ func shapeOfPage(boxes []pdf.TextBox, indices []int) pageShape {
 		}
 	}
 	return s
+}
+
+// IsTOCEntryText reports whether every line of text is a TOC entry ending in a
+// leader run and a page number. Empty text holds no entry.
+func IsTOCEntryText(text string) bool {
+	found := false
+	for line := range strings.Lines(text) {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if !isTOCEntryLine(line, tocMinShortEntryLeader) {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 // isTOCEntryLine reports whether text ends with one TOC entry's tail: a leader

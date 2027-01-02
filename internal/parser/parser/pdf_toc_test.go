@@ -78,6 +78,12 @@ func TestRemovePDFTOC(t *testing.T) {
 		"text": "Preface note", "doc_type_kwd": "text",
 		"_pdf_positions": [][]any{{2, 1.0, 2.0, 3.0, 4.0}, {3, 1.0, 2.0, 3.0, 4.0}},
 	}
+	longTitles := []map[string]any{title}
+	for _, line := range tocLines[1:] {
+		number, rest, _ := strings.Cut(line, " ")
+		longTitles = append(longTitles, pageItem(2, number+" "+strings.Repeat("Notes on deployment and ", 5)+rest))
+	}
+	shortParagraph := strings.Repeat("The service restarts. ", 9)
 	cases := []struct {
 		name    string
 		outline []deepdoctype.Outline
@@ -92,6 +98,9 @@ func TestRemovePDFTOC(t *testing.T) {
 		{"TOC page that also holds one long paragraph", bookmarks, append(append([]map[string]any{pageItem(2, bodyParagraph)}, tocItems(2)...), body), 3, false, nil},
 		{"entries and a paragraph on one line", bookmarks, []map[string]any{pageItem(2, bodyParagraph+strings.Join(tocLines, " ")), body}, 3, false, nil},
 		{"paragraph ending in a single entry", bookmarks, append(append([]map[string]any{title}, tocItems(2)...), pageItem(2, bodyParagraph+"Glossary ........ 21"), body), 3, false, nil},
+		{"three-line paragraph ending in one entry", bookmarks, append(append([]map[string]any{title}, tocItems(2)...), pageItem(2, shortParagraph+"Glossary ........ 21"), body), 3, false, nil},
+		{"three-line paragraph ending in two entries", bookmarks, append(append([]map[string]any{title}, tocItems(2)...), pageItem(2, shortParagraph+"Glossary ........ 21 Index ........ 25"), body), 3, false, nil},
+		{"numbered entries with long titles", nil, append(longTitles, body), 3, true, []string{"Service handbook", "configuration once"}},
 		{"document that is only a TOC", bookmarks, tocItems(2), 1, false, nil},
 		{"table and page-spanning items stay", bookmarks, append(append([]map[string]any{table, spanning}, tocItems(2)...), body), 3, true, []string{"<table>", "Preface note", "configuration"}},
 	}
@@ -137,6 +146,13 @@ func TestRemovePDFTOCWithoutPages(t *testing.T) {
 	}
 	if got := RemovePDFTOC(pdfTOCResult(0, nil, text("Contents"))); len(got.JSON) != 1 {
 		t.Fatalf("a document holding only a TOC was emptied")
+	}
+	onlyTOC := []map[string]any{text("Contents"), text("Chapter 1 ........ 1"), text("Chapter 2 ........ 2"), text("Chapter 3 ........ 3")}
+	if got := RemovePDFTOC(pdfTOCResult(0, nil, onlyTOC...)); len(got.JSON) != len(onlyTOC) {
+		t.Fatalf("texts = %q, want a document that is only a TOC left as it was", resultTexts(got))
+	}
+	if got := RemovePDFTOC(pdfTOCResult(0, nil, append(onlyTOC, text("The service reads its configuration once."))...)); hasText(got, "Contents") {
+		t.Fatalf("texts = %q, want the TOC heading removed when body text follows", resultTexts(got))
 	}
 	table := map[string]any{"text": "<table><tr><td>a</td></tr></table>", "doc_type_kwd": "table"}
 	got = RemovePDFTOC(pdfTOCResult(0, nil, text("目录"), text("第一章 总则"), table, text("第一章 总则"), text("本法自公布之日起施行。")))
