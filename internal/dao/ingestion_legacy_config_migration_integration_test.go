@@ -42,7 +42,7 @@ func TestMigrateIngestionLegacyConfigs_Integration(t *testing.T) {
 	ctx := context.Background()
 	seedDSLVersionTables(t, db)
 
-	if err := setDatabaseMigrationVersion(ctx, db, "v1.0.0.1"); err != nil {
+	if err := setDatabaseMigrationVersionForMarker(ctx, db, ingestionLegacyConfigMarker, "v1.0.0.1"); err != nil {
 		t.Fatalf("seed version: %v", err)
 	}
 
@@ -160,8 +160,8 @@ func TestMigrateIngestionLegacyConfigs_Integration(t *testing.T) {
 	if err := migrateIngestionLegacyConfigs(ctx, db); err == nil || !strings.Contains(err.Error(), "rejected parser config") {
 		t.Fatalf("expected rejected parser config error, got %v", err)
 	}
-	if got, err := GetDatabaseMigrationVersion(ctx, db); err != nil || got != "v1.0.0.1" {
-		t.Fatalf("failed migration changed version to %q, err = %v", got, err)
+	if got, err := getDatabaseMigrationVersion(ctx, db, ingestionLegacyConfigMarker); err != nil || got != "v1.0.0.1" {
+		t.Fatalf("failed migration changed the completion marker to %q, err = %v", got, err)
 	}
 	rolledBack := readLegacyParserConfig(t, db, "knowledgebase", "kb-legacy")
 	if rolledBack["Extractor:AutoExtractDefault"].(map[string]any)["field_name"] != "summary" {
@@ -173,7 +173,7 @@ func TestMigrateIngestionLegacyConfigs_Integration(t *testing.T) {
 	if err := migrateIngestionLegacyConfigs(ctx, db); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	if got, err := GetDatabaseMigrationVersion(ctx, db); err != nil || got != ingestionLegacyConfigTargetVersion {
+	if got, err := getDatabaseMigrationVersion(ctx, db, ingestionLegacyConfigMarker); err != nil || got != ingestionLegacyConfigTargetVersion {
 		t.Fatalf("version = %q, err = %v; want %q", got, err, ingestionLegacyConfigTargetVersion)
 	}
 
@@ -259,7 +259,7 @@ func TestMigrateIngestionLegacyConfigs_Integration(t *testing.T) {
 	// The marker makes the second run a no-op; clearing it proves the
 	// converters themselves are idempotent on MySQL.
 	before := encodeIngestionConfig(t, readLegacyParserConfig(t, db, "knowledgebase", "kb-legacy"))
-	if err := setDatabaseMigrationVersion(ctx, db, "v1.0.0.1"); err != nil {
+	if err := setDatabaseMigrationVersionForMarker(ctx, db, ingestionLegacyConfigMarker, "v1.0.0.1"); err != nil {
 		t.Fatalf("reset version: %v", err)
 	}
 	if err := migrateIngestionLegacyConfigs(ctx, db); err != nil {

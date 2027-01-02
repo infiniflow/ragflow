@@ -30,10 +30,16 @@ import (
 	"ragflow/internal/migration/progress"
 )
 
-// ingestionLegacyConfigTargetVersion is the version a completed legacy
-// ingestion-config normalization brings the database to. It sorts above the
-// resource-owner backfill (v1.0.0.1), so this step runs after every earlier
-// version-gated migration instead of moving the shared marker past them.
+// ingestionLegacyConfigMarker is the system_settings key that records this
+// step's own progress. It is deliberately not the shared migration version:
+// the steps that follow this one in the chain (agent session versions at
+// v1.0.0.6, the license cleanup at v1.0.0.8) record their targets on every
+// boot, so a shared marker cannot say "rows are still unconverted" without
+// being overwritten in the same run.
+const ingestionLegacyConfigMarker = "mysql_migration.ingestion_legacy_configs"
+
+// ingestionLegacyConfigTargetVersion is the version this step records in its own
+// marker once every knowledgebase and document row converted.
 const ingestionLegacyConfigTargetVersion = "v1.0.0.2"
 
 // ingestionConfigRowIDLogLimit bounds how many unconverted row IDs one warning
@@ -51,9 +57,11 @@ const ingestionConfigRowIDLogLimit = 20
 // Python shape the Go API cannot read, so the step does not record completion
 // while any remain: the next start retries, which is idempotent for the rows
 // that already converted. Canvas rows are user-authored and never hold the
-// version back.
+// completion back. Completion is recorded in ingestionLegacyConfigMarker rather
+// than the shared migration version, so the retry survives the later steps of
+// the same chain advancing that shared version.
 func migrateIngestionLegacyConfigs(ctx context.Context, db *gorm.DB) error {
-	version, err := GetDatabaseMigrationVersion(ctx, db)
+	version, err := getDatabaseMigrationVersion(ctx, db, ingestionLegacyConfigMarker)
 	if err != nil {
 		return err
 	}
@@ -111,7 +119,9 @@ func migrateIngestionLegacyConfigs(ctx context.Context, db *gorm.DB) error {
 		// These rows still carry the Python shape the Go API cannot read, so
 		// completion must not be recorded: the next start retries the pass, which
 		// is idempotent for the rows that already converted. Startup is not failed
-		// over it, so a row that stays malformed is retried on every start.
+		// over it, so a row that stays malformed is retried on every start. The
+		// marker is this step's own, so the retry is not lost when a later step in
+		// the same chain records its higher shared version.
 		sample := skipped
 		if len(sample) > ingestionConfigRowIDLogLimit {
 			sample = sample[:ingestionConfigRowIDLogLimit]
@@ -122,7 +132,7 @@ func migrateIngestionLegacyConfigs(ctx context.Context, db *gorm.DB) error {
 			zap.Strings("row_ids", sample))
 		return nil
 	}
-	return setDatabaseMigrationVersion(ctx, db, ingestionLegacyConfigTargetVersion)
+	return setDatabaseMigrationVersionForMarker(ctx, db, ingestionLegacyConfigMarker, ingestionLegacyConfigTargetVersion)
 }
 
 type canvasDSLMigrationRow struct {

@@ -53,6 +53,22 @@ func readCanvasDSL(t *testing.T, db *gorm.DB, table, id string) map[string]any {
 	return decodeIngestionConfig(t, *row.DSL)
 }
 
+func ingestionLegacyConfigMarkerVersion(t *testing.T, db *gorm.DB) string {
+	t.Helper()
+	version, err := getDatabaseMigrationVersion(t.Context(), db, ingestionLegacyConfigMarker)
+	if err != nil {
+		t.Fatalf("failed to read %s: %v", ingestionLegacyConfigMarker, err)
+	}
+	return version
+}
+
+func writeIngestionLegacyConfigMarker(t *testing.T, db *gorm.DB, version string) {
+	t.Helper()
+	if err := setDatabaseMigrationVersionForMarker(t.Context(), db, ingestionLegacyConfigMarker, version); err != nil {
+		t.Fatalf("failed to write %s %s: %v", ingestionLegacyConfigMarker, version, err)
+	}
+}
+
 func TestIngestionLegacyConfigTargetVersionOrder(t *testing.T) {
 	current := parseMigrationVersion(ingestionLegacyConfigTargetVersion)
 	previous := parseMigrationVersion(resourceUserIDMigrationTargetVersion)
@@ -67,7 +83,6 @@ func TestIngestionLegacyConfigTargetVersionOrder(t *testing.T) {
 
 func TestMigrateIngestionLegacyConfigsNodeLevel(t *testing.T) {
 	db := openIngestionMigrationDB(t)
-	writeDatabaseVersion(t, db, "v1.0.0.1")
 	const raw = `{
 		"Extractor:AutoExtractDefault": {
 			"auto_keywords": 4,
@@ -187,8 +202,8 @@ func TestMigrateIngestionLegacyConfigsNodeLevel(t *testing.T) {
 			t.Fatalf("%s second run changed config:\nbefore %s\nafter  %s", table, before, after)
 		}
 	}
-	if got := databaseVersion(t, db); got != ingestionLegacyConfigTargetVersion {
-		t.Fatalf("version = %q; want %q", got, ingestionLegacyConfigTargetVersion)
+	if got := ingestionLegacyConfigMarkerVersion(t, db); got != ingestionLegacyConfigTargetVersion {
+		t.Fatalf("%s = %q; want %q", ingestionLegacyConfigMarker, got, ingestionLegacyConfigTargetVersion)
 	}
 }
 
@@ -367,7 +382,6 @@ func TestMigrateIngestionLegacyConfigsNodeWinsOverTopLevel(t *testing.T) {
 
 func TestMigrateIngestionLegacyConfigsMarkerGap(t *testing.T) {
 	db := openIngestionMigrationDB(t)
-	writeDatabaseVersion(t, db, "v1.0.0-rc2.dev1")
 	insertIngestionConfig(t, db, "knowledgebase", "flat", "general", `{
 		"auto_keywords": 7,
 		"keywords_sys_prompt": "flat kw",
@@ -405,8 +419,8 @@ func TestMigrateIngestionLegacyConfigsMarkerGap(t *testing.T) {
 	if got := readLegacyParserConfig(t, db, "knowledgebase", "fields"); !reflect.DeepEqual(got, wantFields) {
 		t.Fatalf("fields config = %#v; want %#v", got, wantFields)
 	}
-	if got := databaseVersion(t, db); got != ingestionLegacyConfigTargetVersion {
-		t.Fatalf("version = %q; want %q", got, ingestionLegacyConfigTargetVersion)
+	if got := ingestionLegacyConfigMarkerVersion(t, db); got != ingestionLegacyConfigTargetVersion {
+		t.Fatalf("%s = %q; want %q", ingestionLegacyConfigMarker, got, ingestionLegacyConfigTargetVersion)
 	}
 }
 
@@ -536,8 +550,8 @@ func TestMigrateIngestionLegacyConfigsCanvasDSL(t *testing.T) {
 			t.Fatalf("%s second normalization changed=%v err=%v", target.table, changed, err)
 		}
 	}
-	if got := databaseVersion(t, db); got != ingestionLegacyConfigTargetVersion {
-		t.Fatalf("version = %q; want %q", got, ingestionLegacyConfigTargetVersion)
+	if got := ingestionLegacyConfigMarkerVersion(t, db); got != ingestionLegacyConfigTargetVersion {
+		t.Fatalf("%s = %q; want %q", ingestionLegacyConfigMarker, got, ingestionLegacyConfigTargetVersion)
 	}
 }
 
@@ -560,7 +574,6 @@ func TestMigrateIngestionLegacyConfigsSkipsMalformedParserConfig(t *testing.T) {
 			common.Logger = zap.New(core)
 			t.Cleanup(func() { common.Logger = previous })
 			db := openIngestionMigrationDB(t)
-			writeDatabaseVersion(t, db, "v1.0.0.1")
 			insertIngestionConfig(t, db, "document", "bad", "general", tc.raw)
 			insertIngestionConfig(t, db, "document", "good", "general", `{"Extractor:AutoExtractDefault":{"auto_keywords":3}}`)
 			if err := migrateIngestionLegacyConfigs(t.Context(), db); err != nil {
@@ -574,8 +587,8 @@ func TestMigrateIngestionLegacyConfigsSkipsMalformedParserConfig(t *testing.T) {
 				t.Errorf("valid parser config = %v; want %v", got, want)
 			}
 			// "bad" keeps its Python shape, so the step must not claim completion.
-			if got := databaseVersion(t, db); got != "v1.0.0.1" {
-				t.Errorf("version = %q; want the pre-migration version while a row stays unconverted", got)
+			if got := ingestionLegacyConfigMarkerVersion(t, db); got != "" {
+				t.Errorf("%s = %q; want no completion recorded while a row stays unconverted", ingestionLegacyConfigMarker, got)
 			}
 			warnings := logs.FilterLevelExact(zap.WarnLevel).All()
 			if len(warnings) != 1 {
@@ -594,7 +607,6 @@ func TestMigrateIngestionLegacyConfigsSkipsMalformedParserConfig(t *testing.T) {
 
 func TestMigrateIngestionLegacyConfigsSkipsMalformedCanvas(t *testing.T) {
 	db := openIngestionMigrationDB(t)
-	writeDatabaseVersion(t, db, "v1.0.0.1")
 	insertCanvasDSL(t, db, "user_canvas", "good", `{
 		"components": {"Extractor:X": {"obj": {"component_name": "Extractor", "params": {"auto_keywords": 3}}}}
 	}`)
@@ -609,8 +621,8 @@ func TestMigrateIngestionLegacyConfigsSkipsMalformedCanvas(t *testing.T) {
 	if err := migrateIngestionLegacyConfigs(t.Context(), db); err != nil {
 		t.Fatalf("migration must skip bad canvas rows, got %v", err)
 	}
-	if got := databaseVersion(t, db); got != ingestionLegacyConfigTargetVersion {
-		t.Fatalf("version = %q; want %q", got, ingestionLegacyConfigTargetVersion)
+	if got := ingestionLegacyConfigMarkerVersion(t, db); got != ingestionLegacyConfigTargetVersion {
+		t.Fatalf("%s = %q; want %q", ingestionLegacyConfigMarker, got, ingestionLegacyConfigTargetVersion)
 	}
 
 	good := readCanvasDSL(t, db, "user_canvas", "good")
@@ -653,7 +665,7 @@ func TestMigrateIngestionLegacyConfigsVersionGateAndEmptyRows(t *testing.T) {
 	} {
 		t.Run(tc.version, func(t *testing.T) {
 			db := openIngestionMigrationDB(t)
-			writeDatabaseVersion(t, db, tc.version)
+			writeIngestionLegacyConfigMarker(t, db, tc.version)
 			for index, raw := range []string{"", "null", "{}"} {
 				insertIngestionConfig(t, db, "knowledgebase", fmt.Sprint(index), "general", raw)
 			}
@@ -667,12 +679,79 @@ func TestMigrateIngestionLegacyConfigsVersionGateAndEmptyRows(t *testing.T) {
 				t.Fatalf("migrated=%v; want %v", migrated, !tc.skip)
 			}
 			if tc.skip {
-				if got := databaseVersion(t, db); got != tc.version {
-					t.Fatalf("version = %q; want %q", got, tc.version)
+				if got := ingestionLegacyConfigMarkerVersion(t, db); got != tc.version {
+					t.Fatalf("%s = %q; want %q", ingestionLegacyConfigMarker, got, tc.version)
 				}
-			} else if got := databaseVersion(t, db); got != ingestionLegacyConfigTargetVersion {
-				t.Fatalf("version = %q; want %q", got, ingestionLegacyConfigTargetVersion)
+			} else if got := ingestionLegacyConfigMarkerVersion(t, db); got != ingestionLegacyConfigTargetVersion {
+				t.Fatalf("%s = %q; want %q", ingestionLegacyConfigMarker, got, ingestionLegacyConfigTargetVersion)
 			}
 		})
+	}
+}
+
+// TestMigrateIngestionLegacyConfigsRetriesAfterChainAdvancesVersion covers the
+// case the single-boot retry test misses: the steps that follow this one in the
+// migration chain record their own targets on the shared migration version, so
+// a shared marker would make this step skip on the next boot while rows are
+// still unconverted. Completion lives in this step's own marker, so the retry
+// survives the chain moving the shared version past it.
+func TestMigrateIngestionLegacyConfigsRetriesAfterChainAdvancesVersion(t *testing.T) {
+	core, logs := observer.New(zap.DebugLevel)
+	previous := common.Logger
+	common.Logger = zap.New(core)
+	t.Cleanup(func() { common.Logger = previous })
+
+	db := openIngestionMigrationDB(t)
+	insertIngestionConfig(t, db, "document", "bad", "general", `{"pages":[[0,0]]}`)
+
+	if err := migrateIngestionLegacyConfigs(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(logs.FilterLevelExact(zap.WarnLevel).All()); got != 1 {
+		t.Fatalf("first pass warnings = %d; want one warning for the unconverted row", got)
+	}
+	if got := ingestionLegacyConfigMarkerVersion(t, db); got != "" {
+		t.Fatalf("%s = %q; want no completion while a row stays unconverted", ingestionLegacyConfigMarker, got)
+	}
+
+	// The rest of the chain runs after this step on the same boot: the agent
+	// session step records v1.0.0.6 and the license cleanup records v1.0.0.8.
+	writeDatabaseVersion(t, db, agentSessionVersionTargetVersion)
+	writeDatabaseVersion(t, db, licenseV2PreservedTargetVersion)
+
+	logs.TakeAll()
+	if err := migrateIngestionLegacyConfigs(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(logs.FilterLevelExact(zap.WarnLevel).All()); got != 1 {
+		t.Fatalf("second boot warnings = %d; want the step to run again while the row stays unconverted", got)
+	}
+	if got := ingestionLegacyConfigMarkerVersion(t, db); got != "" {
+		t.Fatalf("%s = %q; want no completion while a row stays unconverted", ingestionLegacyConfigMarker, got)
+	}
+
+	// Once the row is fixable, the next boot converts it and records completion.
+	if err := db.Exec(`UPDATE document SET parser_config = ? WHERE id = ?`,
+		`{"Extractor:AutoExtractDefault":{"auto_keywords":3}}`, "bad").Error; err != nil {
+		t.Fatal(err)
+	}
+	logs.TakeAll()
+	if err := migrateIngestionLegacyConfigs(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(logs.FilterLevelExact(zap.WarnLevel).All()); got != 0 {
+		t.Fatalf("converting boot warnings = %d; want none", got)
+	}
+	if got := ingestionLegacyConfigMarkerVersion(t, db); got != ingestionLegacyConfigTargetVersion {
+		t.Fatalf("%s = %q; want %q", ingestionLegacyConfigMarker, got, ingestionLegacyConfigTargetVersion)
+	}
+
+	// And a boot after that skips the pass entirely.
+	logs.TakeAll()
+	if err := migrateIngestionLegacyConfigs(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(logs.All()); got != 0 {
+		t.Fatalf("completed boot logged %d lines; want the pass skipped", got)
 	}
 }
