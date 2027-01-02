@@ -322,9 +322,22 @@ func RenderContentPartsForFactory(parts []ContentPart, factory string) (interfac
 				if p.Source == nil {
 					return nil, fmt.Errorf("anthropic image part missing source")
 				}
+				var source map[string]interface{}
+				if p.Source.Type == "url" {
+					source = map[string]interface{}{
+						"type": "url",
+						"url":  p.Source.URL,
+					}
+				} else {
+					source = map[string]interface{}{
+						"type":       p.Source.Type,
+						"media_type": p.Source.MediaType,
+						"data":       p.Source.Data,
+					}
+				}
 				out = append(out, map[string]interface{}{
 					"type":   "image",
-					"source": p.Source,
+					"source": source,
 				})
 			}
 		}

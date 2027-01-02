@@ -43,9 +43,9 @@ func TestConvertLastUserMsgToMultimodalFactoryCaseInsensitive(t *testing.T) {
 			if parts[1]["type"] != "image" {
 				t.Errorf("parts[1].type = %v, want image", parts[1]["type"])
 			}
-			src, ok := parts[1]["source"].(*ContentSource)
-			if !ok || src == nil || src.MediaType != "image/png" || src.Data != "iVBORw0KGgo=" {
-				t.Errorf("parts[1].source = %#v, want base64 image/png source", parts[1]["source"])
+			src, ok := parts[1]["source"].(map[string]interface{})
+			if !ok || src["type"] != "base64" || src["media_type"] != "image/png" || src["data"] != "iVBORw0KGgo=" {
+				t.Errorf("parts[1].source = %#v, want base64 image/png source map", parts[1]["source"])
 			}
 		})
 	}
@@ -107,6 +107,13 @@ func TestConvertLastUserMsgToMultimodalFactoryCaseInsensitive(t *testing.T) {
 		}
 		if parts[1]["type"] != "image" || parts[2]["type"] != "image" {
 			t.Fatalf("parts[1..2] types = %v, %v, want image, image", parts[1]["type"], parts[2]["type"])
+		}
+		urlSrc, ok := parts[2]["source"].(map[string]interface{})
+		if !ok || urlSrc["type"] != "url" || urlSrc["url"] != "https://example.com/a.png" {
+			t.Fatalf("parts[2].source = %#v, want url source map", parts[2]["source"])
+		}
+		if _, hasMediaType := urlSrc["media_type"]; hasMediaType {
+			t.Fatalf("parts[2].source unexpectedly included media_type: %#v", urlSrc)
 		}
 	})
 }
