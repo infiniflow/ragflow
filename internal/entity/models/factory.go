@@ -151,6 +151,7 @@ var modelDrivers = map[string]driverConstructor{
 	"scaleway":         registerDriver(NewScalewayModel),
 	"teamorouter":      registerDriver(NewTeamoRouterModel),
 	"straitly":         registerDriver(NewStraitlyModel),
+	"saetta ai":        registerDriver(NewSaettaAIModel),
 	"sarvam":           registerDriver(NewSarvamModel),
 	"uncensoredlabs":   registerDriver(NewUncensoredLabsModel),
 	"lunomi":           registerDriver(NewLunomiModel),
