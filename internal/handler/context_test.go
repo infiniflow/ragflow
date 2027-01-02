@@ -117,3 +117,32 @@ func TestContextRouteRejectsNonObjectBody(t *testing.T) {
 		t.Fatalf("status = %d, want 400 (%v)", status, payload)
 	}
 }
+
+func TestContextRouteRejectsNullBody(t *testing.T) {
+	engine := newContextTestEngine(t)
+	for _, path := range []string{
+		"/api/v1/context/knowledge/search",
+		"/api/v1/context/knowledge/actions/approve/contract",
+	} {
+		t.Run(path, func(t *testing.T) {
+			status, payload := performContextRequest(t, engine, http.MethodPost, path, "user-1", `null`)
+			if status != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400 (%v)", status, payload)
+			}
+			if message, _ := payload["message"].(string); !strings.Contains(message, "JSON object") {
+				t.Fatalf("message = %q, want JSON object error", message)
+			}
+		})
+	}
+}
+
+func TestContextRouteEmptyBodyMergesPathParameter(t *testing.T) {
+	engine := newContextTestEngine(t)
+	status, payload := performContextRequest(t, engine, http.MethodPost, "/api/v1/context/knowledge/actions/approve/contract", "user-1", "")
+	if status != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400 (%v)", status, payload)
+	}
+	if message, _ := payload["message"].(string); !strings.Contains(message, "model_id") {
+		t.Fatalf("message = %q, want missing model_id", message)
+	}
+}
