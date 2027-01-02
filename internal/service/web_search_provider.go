@@ -94,7 +94,7 @@ const (
 
 var (
 	anySearchWebSearchHTTPClient  = &http.Client{Timeout: 30 * time.Second, CheckRedirect: refuseWebSearchRedirect}
-	automatioWebSearchHTTPClient  = &http.Client{Timeout: 60 * time.Second}
+	automatioWebSearchHTTPClient  = &http.Client{Timeout: 60 * time.Second, CheckRedirect: refuseWebSearchRedirect}
 	braveWebSearchHTTPClient      = &http.Client{Timeout: 30 * time.Second}
 	exaWebSearchHTTPClient        = &http.Client{Timeout: 30 * time.Second}
 	firecrawlWebSearchHTTPClient  = &http.Client{Timeout: 30 * time.Second}
@@ -675,6 +675,9 @@ func retrieveAutomatioWebSearch(
 	envelope, err := decodeWebSearchEnvelope(responseBody, "automatio")
 	if err != nil {
 		return nil, err
+	}
+	if string(envelope["success"]) != "true" {
+		return nil, errors.New("automatio: the search did not succeed")
 	}
 	results, err := decodeWebSearchResults[automatioWebSearchResult](envelope["data"], "automatio", "results")
 	if err != nil {

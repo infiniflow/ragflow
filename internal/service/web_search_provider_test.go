@@ -1305,9 +1305,10 @@ func TestRetrieveAutomatioWebSearch(t *testing.T) {
 		"empty results":  {status: http.StatusOK, body: `{"success":true,"data":{"results":[]}}`},
 		"error status":   {status: http.StatusUnauthorized, body: `{"error":"Invalid API key"}`, wantErr: "automatio: status 401"},
 		"null response":  {status: http.StatusOK, body: `null`, wantErr: "automatio: response must be an object"},
-		"no data":        {status: http.StatusOK, body: `{"success":false}`, wantErr: "automatio: decode response"},
-		"null data":      {status: http.StatusOK, body: `{"data":null}`, wantErr: "automatio: response must be an object"},
-		"object results": {status: http.StatusOK, body: `{"data":{"results":{}}}`, wantErr: "automatio: response field results must be an array"},
+		"failed search":  {status: http.StatusOK, body: `{"success":false,"data":{"results":[]}}`, wantErr: "automatio: the search did not succeed"},
+		"no data":        {status: http.StatusOK, body: `{"success":true}`, wantErr: "automatio: decode response"},
+		"null data":      {status: http.StatusOK, body: `{"success":true,"data":null}`, wantErr: "automatio: response must be an object"},
+		"object results": {status: http.StatusOK, body: `{"success":true,"data":{"results":{}}}`, wantErr: "automatio: response field results must be an array"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			server, _ := startWebSearchStub(t, tc.status, tc.body)
@@ -1363,6 +1364,20 @@ func TestAutomatioWebSearchDispatchSendsQueryAndCapsHits(t *testing.T) {
 	}
 	if chunks := payload["chunks"].([]map[string]interface{}); len(chunks) != webSearchResultCount {
 		t.Errorf("chunks = %d, want %d", len(chunks), webSearchResultCount)
+	}
+}
+
+func TestAutomatioWebSearchClientDoesNotFollowRedirects(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("the redirect was followed")
+	}))
+	t.Cleanup(target.Close)
+	redirecting := httptest.NewServer(http.RedirectHandler(target.URL, http.StatusTemporaryRedirect))
+	t.Cleanup(redirecting.Close)
+
+	_, err := retrieveAutomatioWebSearch(t.Context(), automatioWebSearchHTTPClient, redirecting.URL, "automatio-test", "ragflow")
+	if err == nil || !strings.HasPrefix(err.Error(), "automatio: status 307") {
+		t.Fatalf("error = %v, want the 307 status", err)
 	}
 }
 
