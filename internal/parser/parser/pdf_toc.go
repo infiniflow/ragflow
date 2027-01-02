@@ -23,9 +23,9 @@ import (
 	deepdoctype "ragflow/internal/deepdoc/parser/type"
 )
 
-// markdownHeadingMarker matches the marker that MarkdownParser keeps in front
-// of a heading.
-var markdownHeadingMarker = regexp.MustCompile(`^#{1,6}\s+`)
+// markdownHeadingMarker matches the marker in front of a Markdown heading, which
+// MarkdownParser and the vision models keep in the text.
+var markdownHeadingMarker = regexp.MustCompile(`(?m)^[ \t]*#{1,6}[ \t]+`)
 
 // RemovePDFTOC applies remove_toc to a normalized result of a PDF backend
 // other than DeepDoc, which removes the TOC from its own boxes before merging
@@ -57,7 +57,7 @@ func RemovePDFTOC(result ParseResult) ParseResult {
 				outlinePages[page] = true
 			}
 			if isPDFTextItem(item) {
-				boxes = append(boxes, pdflayout.TextLineBoxes(page, itemText(item))...)
+				boxes = append(boxes, pdflayout.TextLineBoxes(page, plainItemText(item))...)
 			}
 		}
 	}
@@ -144,7 +144,7 @@ func textRunWithoutTOC(fields []map[string]any, start, end int, english bool) []
 	return kept
 }
 
-// plainItemText returns an item's text without a Markdown heading marker.
+// plainItemText returns an item's text without Markdown heading markers.
 func plainItemText(item map[string]any) string {
 	return markdownHeadingMarker.ReplaceAllString(itemText(item), "")
 }

@@ -163,6 +163,16 @@ func TestRemovePDFTOCWithoutPages(t *testing.T) {
 	}
 }
 
+// Vision models return a page as Markdown, where the entries can be headings.
+func TestRemovePDFTOCMarkdownHeadingsWithPages(t *testing.T) {
+	toc := "## Contents\n## Chapter 1 Scope\n## Chapter 2 Limits\n## Chapter 3 Setup"
+	body := "## Chapter 1 Scope\n" + bodyParagraph
+	got := resultTexts(RemovePDFTOC(pdfTOCResult(2, nil, pageItem(1, toc), pageItem(2, body))))
+	if want := []string{strings.TrimSpace(body)}; !slices.Equal(got, want) {
+		t.Fatalf("texts = %q, want %q", got, want)
+	}
+}
+
 // Without pages nothing bounds the heading heuristic, so it must not reach past
 // a table or an image, nor take a paragraph for an entry.
 func TestRemovePDFTOCWithoutPagesKeepsBody(t *testing.T) {
@@ -177,6 +187,7 @@ func TestRemovePDFTOCWithoutPagesKeepsBody(t *testing.T) {
 		{"TOC rendered as a table", []map[string]any{text("Contents"), table, text("The service starts."), text("It reads a file."), text("The service stops.")}, []string{"<table>", "The service starts.", "It reads a file.", "The service stops."}},
 		{"entries and body text in one item", []map[string]any{text("Contents"), text(entries + "\n" + bodyParagraph), text("It reads a file.")}, []string{"configuration once", "It reads a file."}},
 		{"entries and short body lines in one item", []map[string]any{text("Contents"), text(entries + strings.Repeat("\nThe service reads its configuration file.", 4)), text("It reads a file.")}, []string{"its configuration file", "It reads a file."}},
+		{"an entry and one short sentence in one item", []map[string]any{text("Contents"), text("Chapter 1 ........ 3\nThe service starts."), text("Body follows.")}, []string{"The service starts.", "Body follows."}},
 		{"paragraph between the entries and the first chapter", []map[string]any{text("Contents"), text("Chapter 1 Scope"), text("Chapter 2 Limits"), text(bodyParagraph), text("Chapter 1 Scope"), text("It reads a file.")}, []string{"configuration once", "It reads a file."}},
 	}
 	for _, tc := range cases {
