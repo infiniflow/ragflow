@@ -19,6 +19,7 @@ import { isAutomatioOperator } from './automatio-tool-name';
 import { isExaOperator } from './exa-tool-name';
 import { isGainflowOperator } from './gainflow-tool-name';
 import { isScrapeDoOperator } from './scrapedo-tool-name';
+import { isContextDevOperator } from './contextdev-tool-name';
 import { isSerpWizOperator } from './serpwiz-tool-name';
 import { isTinyFishOperator } from './tinyfish-tool-name';
 
@@ -54,6 +55,9 @@ export function toolFormComponentName(name: string | undefined) {
   }
   if (isScrapeDoOperator(name)) {
     return Operator.ScrapeDoExtract;
+  }
+  if (isContextDevOperator(name)) {
+    return Operator.ContextDevExtract;
   }
   return isTinyFishOperator(name) ? Operator.TinyFishSearch : name;
 }

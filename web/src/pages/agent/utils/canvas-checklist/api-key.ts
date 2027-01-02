@@ -29,6 +29,10 @@ import {
   isScrapeDoOperator,
   isScrapeDoToolRecord,
 } from '../scrapedo-tool-name';
+import {
+  isContextDevOperator,
+  isContextDevToolRecord,
+} from '../contextdev-tool-name';
 import { isSerpWizOperator } from '../serpwiz-tool-name';
 import { isTinyFishOperator } from '../tinyfish-tool-name';
 
@@ -54,6 +58,7 @@ export function isApiKeyRequiredOperator(value: unknown): boolean {
     isGainflowOperator(value) ||
     isOctenOperator(value) ||
     isScrapeDoOperator(value) ||
+    isContextDevOperator(value) ||
     isSerpWizOperator(value) ||
     isTinyFishOperator(value)
   );
@@ -65,7 +70,8 @@ export function isApiKeyRequiredTool(tool: unknown): boolean {
   return (
     isApiKeyRequiredOperator(embeddedToolName(tool)) ||
     isAutomatioToolRecord(tool) ||
-    isScrapeDoToolRecord(tool)
+    isScrapeDoToolRecord(tool) ||
+    isContextDevToolRecord(tool)
   );
 }
 

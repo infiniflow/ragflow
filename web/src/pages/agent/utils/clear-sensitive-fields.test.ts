@@ -542,6 +542,48 @@ describe('clearSensitiveFields', () => {
     expect(clearSensitiveFields(dsl).tools[0].params.api_key).toBe('');
   });
 
+  it.each(['ContextDevExtract', 'contextdevextract', ' contextdev_extract '])(
+    'strips %s keys from graph nodes, embedded tools and tool_params without mutating the canvas',
+    (alias) => {
+      const dsl = {
+        graph: {
+          nodes: [
+            {
+              data: {
+                label: alias,
+                form: { api_key: 'secret', url: '{sys.query}' },
+              },
+            },
+          ],
+        },
+        tools: [
+          {
+            component_name: alias,
+            function_name: 'read_page',
+            params: { api_key: 'secret' },
+          },
+          {
+            component_name: 'CustomReader',
+            function_name: alias,
+            params: { api_key: 'secret' },
+          },
+        ],
+        tool_params: {
+          [alias]: { api_key: 'secret' },
+          read_page: { api_key: 'secret' },
+        },
+      };
+
+      const sanitized = clearSensitiveFields(dsl);
+      expect(JSON.stringify(sanitized)).not.toContain('secret');
+      expect(sanitized.graph.nodes[0].data.form).toEqual({
+        api_key: '',
+        url: '{sys.query}',
+      });
+      expect(dsl.tools[0].params.api_key).toBe('secret');
+    },
+  );
+
   it('clears Scrape.do keys in tool_params, including custom function names', () => {
     const dsl = {
       tools: [

@@ -95,6 +95,7 @@ import {
   initialWikipediaValues,
   initialYahooFinanceValues,
 } from '../constant';
+import { InitialContextDevExtractValues } from '../constant/web-extract';
 import { buildInitialParserValues } from '../form/parser-form/utils';
 import useGraphStore from '../store';
 import {
@@ -246,6 +247,7 @@ export const useInitializeOperatorParams = () => {
       [Operator.SpecStreamSearch]: initialSpecStreamSearchValues,
       [Operator.SpecStreamExtract]: initialSpecStreamExtractValues,
       [Operator.ScrapeDoExtract]: initialScrapeDoExtractValues,
+      [Operator.ContextDevExtract]: InitialContextDevExtractValues,
       [Operator.AnySearchSearch]: initialAnySearchSearchValues,
       [Operator.AnySearchExtract]: initialAnySearchExtractValues,
       [Operator.AnySearchDiscover]: { api_key: '' },

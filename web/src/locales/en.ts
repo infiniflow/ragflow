@@ -4596,6 +4596,13 @@ Best for: Documents with flowing, contextually connected content — such as boo
       specStreamExtractUrl: 'URL',
       specStreamExtractUrlTip:
         'The absolute HTTP or HTTPS URL of the page or document to read. As an agent tool, the agent supplies the URL.',
+      contextDevExtract: 'Context.dev extract',
+      contextDevExtractDescription:
+        'Read one public page as Markdown with Context.dev. The URL is sent to Context.dev and requires an API key.',
+      contextDevApiKeyTip: 'Enter your Context.dev API key',
+      contextDevExtractUrl: 'URL',
+      contextDevExtractUrlTip:
+        'The public HTTP or HTTPS URL to read. As an agent tool, the agent supplies the URL.',
       scrapeDoExtract: 'Scrape.do extract',
       scrapeDoExtractDescription:
         'Read one web page with the Scrape.do API and return its title and text as Markdown. An API Key is required.',
@@ -5261,6 +5268,7 @@ This process aggregates variables from multiple branches into a single variable 
         anySearchSearch: 'Searching with AnySearch',
         anySearchDiscover: 'Looking up AnySearch verticals',
         anySearchExtract: 'Reading the page with AnySearch',
+        contextDevExtract: 'Reading the page with Context.dev',
         oneCLIRequest: 'Calling an API through OneCLI',
         tavilyExtract: 'Reading the page',
         exeSQL: 'Querying database',

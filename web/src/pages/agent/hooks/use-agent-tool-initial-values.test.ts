@@ -21,6 +21,7 @@ import {
   initialScrapeDoExtractValues,
   Operator,
 } from '../constant';
+import { InitialContextDevExtractValues } from '../constant/web-extract';
 import { getQueritAgentInitialValues } from './querit-agent-initial-values';
 import { useInitializeOperatorParams } from './use-add-node';
 import { useAgentToolInitialValues } from './use-agent-tool-initial-values';
@@ -72,6 +73,7 @@ describe('useAgentToolInitialValues', () => {
         [Operator.AnySearchSearch]: { ...initialAnySearchSearchValues },
         [Operator.AnySearchExtract]: { ...initialAnySearchExtractValues },
         [Operator.ScrapeDoExtract]: { ...initialScrapeDoExtractValues },
+        [Operator.ContextDevExtract]: { ...InitialContextDevExtractValues },
       },
     } as any);
   });
@@ -97,6 +99,13 @@ describe('useAgentToolInitialValues', () => {
 
     expect(
       result.current.initializeAgentToolValues(Operator.AnySearchExtract),
+    ).toEqual({ api_key: '' });
+  });
+
+  it('keeps only the key in Context.dev Agent settings', () => {
+    const { result } = renderHook(() => useAgentToolInitialValues());
+    expect(
+      result.current.initializeAgentToolValues(Operator.ContextDevExtract),
     ).toEqual({ api_key: '' });
   });
 

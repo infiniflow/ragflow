@@ -57,6 +57,7 @@ var budgetedWebTools = map[string]bool{
 	"anysearch_discover": true,
 	"anysearch_extract":  true,
 	"scrapedo_extract":   true,
+	"contextdev_extract": true,
 }
 
 // webToolOutputs returns the indexes of the messages that hold the output of a

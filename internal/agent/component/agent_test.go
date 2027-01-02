@@ -1988,6 +1988,7 @@ func TestAgent_CanvasAliasToolKeepsCanonicalToolParams(t *testing.T) {
 		{"automatio", "AutomatioSearch", "automatio", `{"query":"ragflow"}`, "search canceled"},
 		// A private address fails after the key check and before any request.
 		{"scrapedo_extract", "ScrapeDoExtract", "scrapedo_extract", `{"url":"http://127.0.0.1/"}`, "not a public web address"},
+		{"contextdev_extract", "ContextDevExtract", "contextdev_extract", `{"url":"http://127.0.0.1/"}`, "not a public web address"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

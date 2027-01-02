@@ -82,6 +82,7 @@ func TestBuildByName_CanvasComponentNames(t *testing.T) {
 		{name: "QueritContents", wantToolName: "querit_contents"},
 		{name: "QueritSearch", wantToolName: "querit_search"},
 		{name: "ScrapeDoExtract", wantToolName: "scrapedo_extract"},
+		{name: "ContextDevExtract", wantToolName: "contextdev_extract"},
 		{name: "Search1APICrawl", wantToolName: "search1api_crawl"},
 		{name: "Search1APISearch", wantToolName: "search1api_search"},
 		{name: "SearchApiSearch", wantToolName: "searchapi_search"},
@@ -536,7 +537,7 @@ func TestBuildByName_SerpWizReadsCanvasParams(t *testing.T) {
 
 // allRegisteredToolNames lists every canonical key in registry for full-registry tests.
 var allRegisteredToolNames = []string{
-	"akshare", "anysearch_discover", "anysearch_extract", "anysearch_search", "arxiv", "automatio", "bgpt", "code_exec", "crawler", "datacircle", "deepl",
+	"akshare", "anysearch_discover", "anysearch_extract", "anysearch_search", "arxiv", "automatio", "bgpt", "code_exec", "contextdev_extract", "crawler", "datacircle", "deepl",
 	"duckduckgo", "email", "exa", "execute_sql", "exesql", "gainflow", "github", "google",
 	"google_scholar", "google_scholar_search", "jin10", "keenable", "octen", "onecli", "perplexity", "pubmed", "qweather",
 	"querit", "querit_contents", "querit_search",

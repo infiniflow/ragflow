@@ -51,6 +51,7 @@ import AutomatioForm from '../form/automatio-form';
 import GainflowForm from '../form/gainflow-form';
 import BattleTrainingForm from '../form/battle-training-form';
 import ScrapeDoExtractForm from '../form/scrapedo-extract-form';
+import ContextDevExtractForm from '../form/contextdev-extract-form';
 import SpecStreamExtractForm from '../form/specstream-extract-form';
 import SpecStreamForm from '../form/specstream-form';
 import TinyFishSearchForm from '../form/tinyfish-form';
@@ -165,6 +166,9 @@ export const FormConfigMap: Partial<Record<Operator, OperatorFormConfig>> = {
   },
   [Operator.ScrapeDoExtract]: {
     component: ScrapeDoExtractForm,
+  },
+  [Operator.ContextDevExtract]: {
+    component: ContextDevExtractForm,
   },
   [Operator.AnySearchSearch]: {
     component: AnySearchSearchForm,

@@ -17,14 +17,21 @@
 package tool
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"net/http"
 	neturl "net/url"
+	"regexp"
 	"strings"
+	"time"
 
 	"github.com/cloudwego/eino/schema"
 	"github.com/eino-contrib/jsonschema"
+
+	"ragflow/internal/agent/runtime"
 )
 
 // webExtractMaxURLBytes bounds the url the model or the node may send.
@@ -114,6 +121,93 @@ func webExtractURLError(raw string) error {
 		return errors.New("url host is not a public web address")
 	}
 	return nil
+}
+
+// Tracing and redirects can expose the key. Retrying a failed connection
+// can bill the same page twice, so use a fresh connection for each request.
+func newWebExtractClient(h *HTTPHelper, timeout time.Duration) *http.Client {
+	var client http.Client
+	if h != nil && h.client != nil {
+		client = *h.client
+	} else {
+		transport := NewHTTPHelper().baseTransport
+		transport.DisableKeepAlives = true
+		client = http.Client{Transport: transport, Timeout: timeout}
+	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &client
+}
+
+func webExtractContainsKey(key string, fields ...string) bool {
+	encoded := neturl.QueryEscape(key)
+	for _, field := range fields {
+		if strings.Contains(field, key) || strings.Contains(field, encoded) {
+			return true
+		}
+	}
+	return false
+}
+
+// webMarkdownEscape matches a Markdown backslash escape, as in "A \| B".
+var webMarkdownEscape = regexp.MustCompile("\\\\([!-/:-@\\[-`{-~])")
+
+func unescapeWebMarkdown(text string) string {
+	return webMarkdownEscape.ReplaceAllString(text, "$1")
+}
+
+func markdownContainsKey(key, text string) bool {
+	return webExtractContainsKey(key, text) ||
+		(strings.Contains(text, `\`) && webExtractContainsKey(key, unescapeWebMarkdown(text)))
+}
+
+// A node's configured URL takes precedence over an upstream url, except
+// during debugging where the form supplies it. Never silently drop a missing
+// variable: the remainder may point at a different page.
+func resolveWebExtractInputs(ctx context.Context, inputs map[string]any, defaultURL string) (map[string]any, error) {
+	if strings.TrimSpace(defaultURL) == "" || runtime.IsComponentDebug(ctx) && inputs["url"] != nil {
+		return inputs, nil
+	}
+	state, err := runtime.GetStateFromContext(ctx)
+	if err != nil || state == nil {
+		return inputs, nil
+	}
+	pageURL, err := runtime.ResolveTemplate(defaultURL, state)
+	if err != nil {
+		return nil, err
+	}
+	resolved := maps.Clone(inputs)
+	if resolved == nil {
+		resolved = make(map[string]any, 1)
+	}
+	resolved["url"] = pageURL
+	return resolved, nil
+}
+
+// Preserve line breaks in the citation chunk because joining lines changes Markdown.
+func markdownPageReferences(envelope map[string]any) ([]map[string]any, []map[string]any) {
+	pageURL, content := searchReferenceText(envelope["url"]), searchReferenceText(envelope["content"])
+	if content == "" || !isAnySearchHTTPURL(pageURL) {
+		return nil, nil
+	}
+	title := searchReferenceText(envelope["title"])
+	documentID, displayID := referenceIDs(pageURL, content)
+	return []map[string]any{{
+		"id":            displayID,
+		"chunk_id":      documentID,
+		"content":       content,
+		"doc_id":        documentID,
+		"document_id":   documentID,
+		"docnm_kwd":     title,
+		"document_name": title,
+		"similarity":    1,
+		"score":         1,
+		"url":           pageURL,
+	}}, []map[string]any{{
+		"doc_name": title,
+		"doc_id":   documentID,
+		"count":    1,
+		"url":      pageURL,
+	}}
 }
 
 // webExtractComponentSpec returns the Canvas surface of a tool that reads one

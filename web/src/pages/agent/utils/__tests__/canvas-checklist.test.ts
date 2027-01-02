@@ -973,6 +973,8 @@ describe('collectCanvasIssues: required tool API key', () => {
     ['SpecStreamSearch', 'SpecStreamSearch:s3'],
     ['SpecStreamExtract', 'SpecStreamExtract:s4'],
     ['ScrapeDoExtract', 'ScrapeDoExtract:d1'],
+    ['ContextDevExtract', 'ContextDevExtract:c1'],
+    [' contextdev_extract ', 'ContextDevExtract:c2'],
     [' scrapedo_extract ', 'ScrapeDoExtract:d2'],
     ['PerplexitySearch', 'PerplexitySearch:p1'],
     ['perplexitysearch', 'PerplexitySearch:p2'],
@@ -1007,6 +1009,7 @@ describe('collectCanvasIssues: required tool API key', () => {
     ['SpecStreamSearch'],
     ['SpecStreamExtract'],
     ['ScrapeDoExtract'],
+    ['ContextDevExtract'],
     ['PerplexitySearch'],
   ])('passes a standalone %s node with an API key', (label) => {
     const issues = collect({
@@ -1204,6 +1207,11 @@ describe('collectCanvasIssues: required tool API key', () => {
     ['Octen', { component_name: 'octensearch' }],
     ['Octen', { component_name: ' octen_search ' }],
     ['Scrape.do', { component_name: 'ScrapeDoExtract' }],
+    ['Context.dev', { component_name: 'ContextDevExtract' }],
+    [
+      'Context.dev',
+      { component_name: 'CustomReader', function_name: 'contextdev_extract' },
+    ],
     ['Scrape.do', { component_name: 'scrapedoextract' }],
     ['Scrape.do', { component_name: ' scrapedo_extract ' }],
     [
