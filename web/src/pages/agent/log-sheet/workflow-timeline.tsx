@@ -40,10 +40,12 @@ import { cn } from '@/lib/utils';
 import { t } from 'i18next';
 import { get, isEmpty } from 'lodash';
 import React, { useCallback, useEffect, useMemo } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Operator } from '../constant';
 import { JsonViewer } from '../form/components/json-viewer';
 import { useCacheChatLog } from '../hooks/use-cache-chat-log';
 import OperatorIcon from '@/components/operator-icon';
+import { contextDevTimelineLabel } from './tool-name';
 import ToolTimelineItem from './tool-timeline-item';
 type LogFlowTimelineProps = Pick<
   ReturnType<typeof useCacheChatLog>,
@@ -114,7 +116,7 @@ export const WorkFlowTimeline = ({
   sendLoading,
   isShare,
 }: LogFlowTimelineProps) => {
-  // const getNode = useGraphStore((state) => state.getNode);
+  const { t: translate } = useTranslation();
 
   const {
     data: traceData,
@@ -279,11 +281,12 @@ export const WorkFlowTimeline = ({
                           <span>
                             {!isShare && getNodeName(x.data?.component_name)}
                             {isShare &&
-                              (typeMapLowerCase[
-                                toLowerCaseStringAndDeleteChar(
-                                  nodeLabel,
-                                ) as keyof typeof typeMap
-                              ] ??
+                              (contextDevTimelineLabel(nodeLabel, translate) ??
+                                typeMapLowerCase[
+                                  toLowerCaseStringAndDeleteChar(
+                                    nodeLabel,
+                                  ) as keyof typeof typeMap
+                                ] ??
                                 nodeLabel)}
                           </span>
                           <span className="text-text-secondary text-xs">

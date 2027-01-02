@@ -15,6 +15,9 @@
  */
 
 import { Operator } from '@/constants/agent';
+import get from 'lodash/get';
+import isEmpty from 'lodash/isEmpty';
+import isPlainObject from 'lodash/isPlainObject';
 import {
   isAutomatioOperator,
   isAutomatioToolRecord,
@@ -34,7 +37,10 @@ import {
   isContextDevToolRecord,
 } from '../contextdev-tool-name';
 import { isSerpWizOperator } from '../serpwiz-tool-name';
-import { isTinyFishOperator } from '../tinyfish-tool-name';
+import {
+  agentToolFunctionName,
+  isTinyFishOperator,
+} from '../tinyfish-tool-name';
 
 // Tools whose API key is required by the service, on the canvas and inside an
 // agent's tool list alike — an empty key always fails at run time.
@@ -72,6 +78,63 @@ export function isApiKeyRequiredTool(tool: unknown): boolean {
     isAutomatioToolRecord(tool) ||
     isScrapeDoToolRecord(tool) ||
     isContextDevToolRecord(tool)
+  );
+}
+
+const ContextDevRegistryKey = 'contextdev_extract';
+
+function agentToolLookupKey(tool: unknown): string | undefined {
+  if (typeof tool === 'string') return tool.trim().toLowerCase();
+  const component = embeddedToolName(tool);
+  const componentName: unknown = get(tool, 'component_name');
+  if (
+    !component ||
+    (typeof componentName === 'string' &&
+      componentName.trim().toLowerCase() === Operator.Agent.toLowerCase())
+  ) {
+    return undefined;
+  }
+  return (agentToolFunctionName(tool) ?? component).toLowerCase();
+}
+
+function findToolOverride(toolParams: unknown, key: string) {
+  if (!isPlainObject(toolParams)) return undefined;
+  return Object.entries(toolParams as Record<string, unknown>).find(
+    ([name, params]) =>
+      name.trim().toLowerCase() === key &&
+      isPlainObject(params) &&
+      !isEmpty(params),
+  )?.[1];
+}
+
+export function embeddedApiKey(
+  tool: unknown,
+  toolParams: unknown,
+  tools: readonly unknown[],
+): unknown {
+  const inlineParams: unknown = get(tool, 'params');
+  if (!isContextDevToolRecord(tool)) return get(inlineParams, 'api_key');
+
+  const lookupKey = agentToolLookupKey(tool);
+  if (!lookupKey) return get(inlineParams, 'api_key');
+
+  const canvasAlias = Operator.ContextDevExtract.toLowerCase();
+  // BuildAll prefers the canonical key unless multiple entries share it.
+  const canonicalOverride =
+    lookupKey === canvasAlias &&
+    tools.filter((entry) => {
+      const key = agentToolLookupKey(entry);
+      return key === canvasAlias || key === ContextDevRegistryKey;
+    }).length === 1
+      ? findToolOverride(toolParams, ContextDevRegistryKey)
+      : undefined;
+
+  // A nonempty override replaces the entire inline parameter map.
+  return get(
+    canonicalOverride ??
+      findToolOverride(toolParams, lookupKey) ??
+      inlineParams,
+    'api_key',
   );
 }
 

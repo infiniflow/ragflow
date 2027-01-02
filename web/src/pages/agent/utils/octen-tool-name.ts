@@ -19,7 +19,10 @@ import { isAutomatioOperator } from './automatio-tool-name';
 import { isExaOperator } from './exa-tool-name';
 import { isGainflowOperator } from './gainflow-tool-name';
 import { isScrapeDoOperator } from './scrapedo-tool-name';
-import { isContextDevOperator } from './contextdev-tool-name';
+import {
+  isContextDevOperator,
+  isContextDevToolRecord,
+} from './contextdev-tool-name';
 import { isSerpWizOperator } from './serpwiz-tool-name';
 import { isTinyFishOperator } from './tinyfish-tool-name';
 
@@ -37,7 +40,10 @@ export function isOctenOperator(value: unknown): boolean {
 // Imported DSLs may spell the Octen tool `octen` or `octen_search` (and the
 // TinyFish tool `tinyfish` or `tinyfish_search`); map them to the operator so
 // the editor opens the matching settings form.
-export function toolFormComponentName(name: string | undefined) {
+export function toolFormComponentName(
+  name: string | undefined,
+  tool?: unknown,
+) {
   if (isAutomatioOperator(name)) {
     return Operator.AutomatioSearch;
   }
@@ -56,7 +62,7 @@ export function toolFormComponentName(name: string | undefined) {
   if (isScrapeDoOperator(name)) {
     return Operator.ScrapeDoExtract;
   }
-  if (isContextDevOperator(name)) {
+  if (isContextDevToolRecord(tool) || isContextDevOperator(name)) {
     return Operator.ContextDevExtract;
   }
   return isTinyFishOperator(name) ? Operator.TinyFishSearch : name;

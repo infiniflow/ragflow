@@ -48,10 +48,14 @@ const collect = (
   });
 
 /** Collects the issues of an Agent that lists `tool` on its Tool node. */
-function collectWithAgentTool(tool: Record<string, unknown>) {
+function collectWithAgentTool(
+  tool: Record<string, unknown>,
+  toolParams?: Record<string, unknown>,
+) {
   const agent = makeNode('Agent:a1', 'Agent', {
     llm_id: 'model-1',
     tools: [tool],
+    tool_params: toolParams,
   });
   return collect({
     nodes: [agent, makeNode('Tool:t1', 'Tool')],
@@ -952,6 +956,128 @@ describe('collectCanvasIssues: stale resources', () => {
 });
 
 describe('collectCanvasIssues: required tool API key', () => {
+  it.each([
+    [
+      'uses the key supplied by the override',
+      '',
+      { api_key: 'fixture-key' },
+      false,
+    ],
+    ['flags a whitespace override', 'inline-key', { api_key: '  ' }, true],
+    [
+      'flags a nonempty override without a key',
+      'inline-key',
+      { url: 'https://example.com' },
+      true,
+    ],
+    ['ignores an empty override', 'inline-key', {}, false],
+    ['ignores a non-object override', 'inline-key', ['fixture-key'], false],
+  ])('Context.dev %s', (_case, api_key, override, missing) => {
+    const issues = collectWithAgentTool(
+      {
+        component_name: 'ContextDevExtract',
+        id: 'tool-context',
+        params: { api_key },
+      },
+      { ' ContextDevExtract ': override },
+    );
+    expect(
+      issues.filter((issue) => issue.messageKey === 'flow.apiKeyMissing'),
+    ).toEqual(
+      missing
+        ? [
+            expect.objectContaining({
+              nodeId: 'Tool:t1',
+              toolId: 'tool-context',
+            }),
+          ]
+        : [],
+    );
+  });
+
+  it('uses the function lookup key for custom Context.dev records', () => {
+    const issues = collectWithAgentTool(
+      {
+        component_name: 'CustomReader',
+        params: { function_name: ' Contextdev_Extract ' },
+      },
+      {
+        customreader: { api_key: '' },
+        CONTEXTDEV_EXTRACT: { api_key: 'fixture-key' },
+      },
+    );
+    expect(
+      issues.some((issue) => issue.messageKey === 'flow.apiKeyMissing'),
+    ).toBe(false);
+  });
+
+  it('gives the canonical override precedence for a single Context.dev alias', () => {
+    const issues = collectWithAgentTool(
+      {
+        component_name: 'ContextDevExtract',
+        params: { api_key: 'inline-key' },
+      },
+      {
+        contextdevextract: { api_key: 'alias-key' },
+        contextdev_extract: { api_key: '' },
+      },
+    );
+    expect(
+      issues.some((issue) => issue.messageKey === 'flow.apiKeyMissing'),
+    ).toBe(true);
+  });
+
+  it('keeps Context.dev settings per entry when both aliases are listed', () => {
+    const issues = collect({
+      nodes: [
+        makeNode('Agent:a1', 'Agent', {
+          llm_id: 'model-1',
+          tools: [
+            {
+              component_name: 'ContextDevExtract',
+              id: 'tool-alias',
+              params: { api_key: 'inline-key' },
+            },
+            {
+              component_name: 'ContextDevExtract',
+              id: 'tool-canonical',
+              function_name: 'contextdev_extract',
+            },
+          ],
+          tool_params: { contextdev_extract: { api_key: '' } },
+        }),
+        makeNode('Tool:t1', 'Tool'),
+      ],
+      edges: [makeEdge('Agent:a1', 'Tool:t1', 'tool')],
+    });
+    expect(
+      issues.filter((issue) => issue.messageKey === 'flow.apiKeyMissing'),
+    ).toEqual([expect.objectContaining({ toolId: 'tool-canonical' })]);
+  });
+
+  it('does not change the key check for a different registered provider', () => {
+    const issues = collectWithAgentTool(
+      {
+        component_name: 'ScrapeDoExtract',
+        function_name: 'contextdev_extract',
+      },
+      { contextdev_extract: { api_key: 'fixture-key' } },
+    );
+    expect(
+      issues.some((issue) => issue.messageKey === 'flow.apiKeyMissing'),
+    ).toBe(true);
+  });
+
+  it('does not use a compact alias override for a canonical Context.dev call', () => {
+    const issues = collectWithAgentTool(
+      { component_name: 'CustomReader', function_name: 'contextdev_extract' },
+      { contextdevextract: { api_key: 'unrelated-key' } },
+    );
+    expect(
+      issues.some((issue) => issue.messageKey === 'flow.apiKeyMissing'),
+    ).toBe(true);
+  });
+
   it.each([
     ['SofyaSearch', 'SofyaSearch:s1'],
     ['Search1APISearch', 'Search1API:s2'],

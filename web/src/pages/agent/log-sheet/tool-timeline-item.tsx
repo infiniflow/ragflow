@@ -30,10 +30,11 @@ import {
 import { cn } from '@/lib/utils';
 import { formatTime } from '@/utils/date';
 import { isEmpty } from 'lodash';
+import { useTranslation } from 'react-i18next';
 import { Operator } from '../constant';
 import { JsonViewer } from '../form/components/json-viewer';
 import OperatorIcon, { SVGIconMap } from '@/components/operator-icon';
-import { getToolOperatorName } from './tool-name';
+import { contextDevTimelineLabel, getToolOperatorName } from './tool-name';
 import { toLowerCaseStringAndDeleteChar, typeMap } from './workflow-timeline';
 type IToolIcon =
   | Operator.ArXiv
@@ -96,6 +97,7 @@ const ToolTimelineItem = ({
   sendLoading: boolean;
   isShare?: boolean;
 }) => {
+  const { t } = useTranslation();
   if (!tools || tools.length === 0 || !Array.isArray(tools)) return null;
   const blackList = ['add_memory', 'gen_citations'];
   const filteredTools = tools.filter(
@@ -190,11 +192,13 @@ const ToolTimelineItem = ({
                         )}
                         {isShare && (
                           <span>
-                            {typeMap[
-                              toLowerCaseStringAndDeleteChar(
-                                tool.tool_name,
-                              ) as keyof typeof typeMap
-                            ] ?? changeToolName(tool.tool_name)}
+                            {contextDevTimelineLabel(tool.tool_name, t) ??
+                              typeMap[
+                                toLowerCaseStringAndDeleteChar(
+                                  tool.tool_name,
+                                ) as keyof typeof typeMap
+                              ] ??
+                              changeToolName(tool.tool_name)}
                           </span>
                         )}
                         <span className="text-text-secondary text-xs">

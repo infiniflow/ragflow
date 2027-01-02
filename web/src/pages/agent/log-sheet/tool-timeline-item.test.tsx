@@ -14,7 +14,11 @@
  *  limitations under the License.
  */
 
-import { render, screen } from '@testing-library/react';
+import en from '@/locales/en';
+import zh from '@/locales/zh';
+import { act, render, screen } from '@testing-library/react';
+import i18n from 'i18next';
+import { initReactI18next } from 'react-i18next';
 import ToolTimelineItem from './tool-timeline-item';
 jest.mock('@/components/originui/timeline', () => {
   const Item = ({ children }: any) => <div>{children}</div>;
@@ -46,6 +50,10 @@ jest.mock('./workflow-timeline', () => ({
   typeMap: {},
   toLowerCaseStringAndDeleteChar: (value: string) => value,
 }));
+beforeAll(async () => {
+  await i18n.use(initReactI18next).init({ lng: 'en', resources: { en, zh } });
+});
+
 it('renders shared AnySearch vertical and batch arguments as text', () => {
   render(
     <ToolTimelineItem
@@ -65,4 +73,24 @@ it('renders shared AnySearch vertical and batch arguments as text', () => {
   );
   expect(screen.getByText('{"library":"react"}')).toBeInTheDocument();
   expect(screen.getByText('[{"query":"RAGFlow"}]')).toBeInTheDocument();
+});
+
+it('translates the shared Context.dev tool label', async () => {
+  await i18n.changeLanguage('zh');
+  render(
+    <ToolTimelineItem
+      isShare
+      sendLoading={false}
+      tools={[{ tool_name: 'contextdev_extract' }]}
+    />,
+  );
+  expect(
+    screen.getByText(zh.translation.flow.logTimeline.contextDevExtract),
+  ).toBeInTheDocument();
+  await act(async () => {
+    await i18n.changeLanguage('en');
+  });
+  expect(
+    screen.getByText(en.translation.flow.logTimeline.contextDevExtract),
+  ).toBeInTheDocument();
 });
