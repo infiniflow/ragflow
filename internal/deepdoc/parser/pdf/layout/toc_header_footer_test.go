@@ -1981,3 +1981,49 @@ func TestRemoveHeaderFooterBoxes_GlobalThresholdIsDocumentRelative(t *testing.T)
 		t.Fatalf("subset-relative global threshold must drop 3/5 pages, %d survived", count(got))
 	}
 }
+
+// TestTextLineBoxes pins the split between prose, which is wrapped so that a
+// paragraph weighs as much as its lines, and TOC evidence, which stays whole.
+func TestTextLineBoxes(t *testing.T) {
+	prose := strings.Repeat("a", 3*(tocMaxProseRunes+1))
+	leader := strings.Repeat(".", 2*tocMaxProseRunes)
+	merged := "One ..... 1 Two ..... 2 Three ..... 3 Four ..... 4 Five ..... 5 Six ..... 6"
+	cases := []struct {
+		name, text string
+		want       int
+		prose      bool
+	}{
+		{"short lines", "Contents\n\n  1 Intro ..... 3\n", 2, false},
+		{"long paragraph", prose, 3, true},
+		{"long paragraph cut at spaces", strings.Repeat(strings.Repeat("a", tocMaxProseRunes)+" ", 4), 3, true},
+		{"leader column", leader, 1, false},
+		{"merged TOC block", merged, 1, false},
+		{"merged TOC block after a paragraph", prose + " " + merged, 3 + 6, true},
+		{"one entry after a paragraph", prose + " Intro ........ 3", 3 + 1, true},
+		{"entry with a long title", strings.Repeat("a", tocMaxProseRunes+10) + " ........ 3", 1, false},
+		{"two entries after a paragraph", prose + " Intro ........ 3 Index ........ 9", 3 + 2, true},
+		{"numbered entry with a very long title", "2.1 " + strings.Repeat("a", 2*(tocMaxProseRunes+1)) + " ........ 3", 1, false},
+		{"chapter entry with a very long title", "Chapter 2. " + strings.Repeat("a", 2*(tocMaxProseRunes+1)) + " ........ 3", 1, false},
+		{"numbered sentences before an entry", "2.1 " + strings.Repeat("The service restarts. ", 9) + "Index ........ 3", 3 + 1, true},
+		{"numbered paragraph before an entry", "2.1 " + prose + prose + " ........ 3", 6 + 1, true},
+		{"entry with a split leader", "Intro " + strings.Repeat("..... ", tocMaxProseRunes) + "3", 1, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			boxes := TextLineBoxes(4, tc.text)
+			if len(boxes) != tc.want {
+				t.Fatalf("got %d boxes, want %d: %+v", len(boxes), tc.want, boxes)
+			}
+			indices := make([]int, len(boxes))
+			for i, box := range boxes {
+				indices[i] = i
+				if box.PageNumber != 4 {
+					t.Errorf("box %d on page %d, want 4", i, box.PageNumber)
+				}
+			}
+			if got := shapeOfPage(boxes, indices).carriesProse(); got != tc.prose {
+				t.Errorf("carriesProse = %v, want %v", got, tc.prose)
+			}
+		})
+	}
+}

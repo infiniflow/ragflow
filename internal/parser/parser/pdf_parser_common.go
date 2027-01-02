@@ -466,8 +466,17 @@ func (p *PDFParser) validateParseMethod() error {
 // ErrPDFEngineUnavailable while plain_text falls back to the pure-Go engine.
 func (p *PDFParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
 	result := p.parseWithResult(ctx, filename, data)
-	if result.Err == nil {
-		return AttachPDFOutlines(p.NormalizeResult(ctx, filename, result), data)
+	if result.Err != nil {
+		return result
+	}
+	result = AttachPDFOutlines(p.NormalizeResult(ctx, filename, result), data)
+	switch normalizePDFParseMethod(p.ParseMethod) {
+	case "", "deepdoc":
+		// The engine applied remove_toc to its own boxes.
+	default:
+		if p.RemoveTOC {
+			result = RemovePDFTOC(result)
+		}
 	}
 	return result
 }

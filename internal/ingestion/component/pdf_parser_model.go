@@ -218,6 +218,7 @@ func (s *tenantPDFParserSelection) newParser(ctx context.Context, db *gorm.DB, t
 	pdf := parser.NewPDFParser()
 	pdf.ConfigureFromSetup(options)
 	pdf.ParseMethod = s.engine
+	pdf.RemoveTOC = false // maybeDispatchPDFVision removes it from the whole document
 	pdf.UseTenantModelConfig = true
 	if s.engine == "somark" {
 		pdf.SoMarkBaseURL, pdf.SoMarkAPIKey = baseURL, apiKey

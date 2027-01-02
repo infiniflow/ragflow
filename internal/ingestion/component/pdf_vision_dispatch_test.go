@@ -1597,3 +1597,35 @@ func TestMonkeyOCRv2ReservesZIPImageBeforeOpening(t *testing.T) {
 		}
 	}
 }
+
+func TestPDFVisionDispatchHonorsRemoveTOC(t *testing.T) {
+	layouts := []any{map[string]any{"label": "Text", "content": "Service handbook", "page_num": 1, "bbox": []any{1.0, 2.0, 3.0, 4.0}}}
+	for _, entry := range []string{"Contents", "1 Introduction ........ 3", "2 Installation ........ 5", "3 Operation ........ 9", "4 Troubleshooting ........ 14"} {
+		layouts = append(layouts, map[string]any{"label": "Text", "content": entry, "page_num": 2, "bbox": []any{1.0, 2.0, 3.0, 4.0}})
+	}
+	layouts = append(layouts, map[string]any{"label": "Text", "content": strings.Repeat("The service reads its configuration at startup. ", 6), "page_num": 3, "bbox": []any{1.0, 2.0, 3.0, 4.0}})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		var buf bytes.Buffer
+		archive := zip.NewWriter(&buf)
+		file, _ := archive.Create("sample/sample.json")
+		_ = json.NewEncoder(file).Encode(map[string]any{"layouts": layouts})
+		_ = archive.Close()
+		_, _ = w.Write(buf.Bytes())
+	}))
+	defer server.Close()
+	previousResolver := resolveTenantOCRModelByProvider
+	t.Cleanup(func() { resolveTenantOCRModelByProvider = previousResolver })
+	resolveTenantOCRModelByProvider = func(context.Context, *gorm.DB, string, string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+		return &monkeyOCRv2FakeDriver{}, "monkey", "", &modelModule.APIConfig{}, 0, nil
+	}
+	for removeTOC, want := range map[bool]int{false: len(layouts), true: 2} {
+		setup := schema.ParserSetup{"parse_method": "monkeyocrv2", "monkeyocrv2_server_url": server.URL, "remove_toc": removeTOC}
+		result, handled, err := maybeDispatchPDFVision(t.Context(), nil, utility.FileTypePDF, "sample.pdf", []byte("pdf"), nil, map[string]schema.ParserSetup{"pdf": setup})
+		if err != nil || !handled {
+			t.Fatalf("dispatch: handled=%v err=%v", handled, err)
+		}
+		if len(result.JSON) != want {
+			t.Errorf("remove_toc=%v: got %d items, want %d: %#v", removeTOC, len(result.JSON), want, parser.ItemsToMaps(result.JSON))
+		}
+	}
+}

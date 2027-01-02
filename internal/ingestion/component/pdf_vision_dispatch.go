@@ -157,7 +157,13 @@ func maybeDispatchPDFVision(
 	// policies to already-normalized JSON and stays idempotent.
 	normalize := func(result parser.ParseResult) parser.ParseResult {
 		pdf := parser.PDFParser{}
-		return parser.AttachPDFOutlines(pdf.NormalizeResult(ctx, filename, result), binary)
+		result = parser.AttachPDFOutlines(pdf.NormalizeResult(ctx, filename, result), binary)
+		// Exactly once, after split chapters are joined: a second pass could
+		// take the first pages left behind for another TOC.
+		if getBoolOr(setup, "remove_toc", false) {
+			result = parser.RemovePDFTOC(result)
+		}
+		return result
 	}
 	if shouldAdaptiveChapterSplit(setup) {
 		if result, handled, err := dispatchAdaptiveChapterPDF(ctx, db, filename, binary, tenantID, setup, normalize); handled {
@@ -3269,6 +3275,7 @@ func dispatchSoMarkPDF(
 		p := parser.NewPDFParser()
 		p.ConfigureFromSetup(setup)
 		p.ParseMethod = "somark"
+		p.RemoveTOC = false // maybeDispatchPDFVision removes it from the whole document
 		memberURL := ""
 		if somarkDriver, ok := driver.(interface {
 			GetBaseURL(*modelModule.APIConfig) (string, error)
