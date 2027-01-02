@@ -1179,6 +1179,9 @@ export default {
       anysearchApiKeyTip:
         '任意。AnySearchはキーなしで動作します。キーを追加すると自分のアカウントのクォータを使えます。サービスの制限が適用されます。',
       anysearchApiKeyMessage: '任意 - 匿名検索の場合は空欄にしてください',
+      automatioApiKeyTip:
+        'Automatioが選択されている場合、そのWeb結果がデータセット検索を補完します。',
+      automatioApiKeyMessage: 'Automatio APIキーを入力してください',
       braveApiKeyTip:
         'Brave Searchが選択されている場合、そのWeb結果がデータセット検索を補完します。すべてのBraveエンドポイントにはキーが必要です。',
       braveApiKeyMessage: 'Brave Search APIキーを入力してください',

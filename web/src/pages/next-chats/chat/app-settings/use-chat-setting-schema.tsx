@@ -55,6 +55,7 @@ export function buildChatSettingFormSchema(t: (key: string) => string) {
       )
       .optional(),
     anysearch_api_key: z.string().optional(),
+    automatio_api_key: z.string().optional(),
     brave_api_key: z.string().optional(),
     exa_api_key: z.string().optional(),
     firecrawl_api_key: z.string().optional(),
@@ -75,6 +76,7 @@ export function buildChatSettingFormSchema(t: (key: string) => string) {
     web_search_provider: z
       .enum([
         WebSearchProvider.AnySearch,
+        WebSearchProvider.Automatio,
         WebSearchProvider.Brave,
         WebSearchProvider.Exa,
         WebSearchProvider.Firecrawl,

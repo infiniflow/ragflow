@@ -36,13 +36,14 @@ import (
 )
 
 // Providers, endpoints and clients are listed alphabetically by provider id
-// (anysearch, brave, exa, firecrawl, keirolabs, linkup, octen, olostep, parallel, perplexity,
+// (anysearch, automatio, brave, exa, firecrawl, keirolabs, linkup, octen, olostep, parallel, perplexity,
 // querit, search1api, searchapi, serply, specstream, tapline, tavily, youcom) so a new provider has exactly
 // one obvious place in each list.
 // Tavily's endpoint lives with its retrieval code in chat_pipeline.go, which is
 // why it has no entry here.
 const (
 	webSearchProviderAnySearch  = "anysearch"
+	webSearchProviderAutomatio  = "automatio"
 	webSearchProviderBrave      = "brave"
 	webSearchProviderExa        = "exa"
 	webSearchProviderFirecrawl  = "firecrawl"
@@ -62,6 +63,7 @@ const (
 	webSearchProviderYouCom     = "youcom"
 
 	anySearchWebSearchEndpoint = "https://api.anysearch.com/v1/search"
+	automatioWebSearchEndpoint = "https://automatio.ai/api/v1/tools/web_search"
 	braveWebSearchEndpoint     = "https://api.search.brave.com/res/v1/web/search"
 	exaWebSearchEndpoint       = "https://api.exa.ai/search"
 	// v2 is Firecrawl's current search shape; the v1 endpoint is deprecated.
@@ -92,6 +94,7 @@ const (
 
 var (
 	anySearchWebSearchHTTPClient  = &http.Client{Timeout: 30 * time.Second, CheckRedirect: refuseWebSearchRedirect}
+	automatioWebSearchHTTPClient  = &http.Client{Timeout: 60 * time.Second, CheckRedirect: refuseWebSearchRedirect}
 	braveWebSearchHTTPClient      = &http.Client{Timeout: 30 * time.Second}
 	exaWebSearchHTTPClient        = &http.Client{Timeout: 30 * time.Second}
 	firecrawlWebSearchHTTPClient  = &http.Client{Timeout: 30 * time.Second}
@@ -154,6 +157,11 @@ var webSearchProviders = map[string]webSearchProviderSpec{
 		client:      &anySearchWebSearchHTTPClient,
 		endpoint:    anySearchWebSearchEndpoint,
 		retrieve:    retrieveAnySearchWebSearch,
+	},
+	webSearchProviderAutomatio: {
+		client:   &automatioWebSearchHTTPClient,
+		endpoint: automatioWebSearchEndpoint,
+		retrieve: retrieveAutomatioWebSearch,
 	},
 	webSearchProviderBrave: {
 		client:   &braveWebSearchHTTPClient,
@@ -640,6 +648,45 @@ func decodeAnySearchWebSearchResults(responseBody []byte) ([]anySearchWebSearchR
 		results = append(results, *result)
 	}
 	return results, nil
+}
+
+// --- Automatio --------------------------------------------------------------
+
+type automatioWebSearchResult struct {
+	Title       string `json:"title"`
+	URL         string `json:"url"`
+	Description string `json:"description"`
+}
+
+// retrieveAutomatioWebSearch sends only the query: the API has no count
+// parameter, and webSearchPayload keeps the first webSearchResultCount hits.
+func retrieveAutomatioWebSearch(
+	ctx context.Context,
+	client *http.Client,
+	endpoint string,
+	apiKey string,
+	query string,
+) (map[string]interface{}, error) {
+	payload := map[string]interface{}{"query": query}
+	responseBody, err := postWebSearchJSON(ctx, client, "automatio", endpoint, apiKey, payload)
+	if err != nil {
+		return nil, err
+	}
+	envelope, err := decodeWebSearchEnvelope(responseBody, "automatio")
+	if err != nil {
+		return nil, err
+	}
+	if string(envelope["success"]) != "true" {
+		return nil, errors.New("automatio: the search did not succeed")
+	}
+	results, err := decodeWebSearchResults[automatioWebSearchResult](envelope["data"], "automatio", "results")
+	if err != nil {
+		return nil, err
+	}
+
+	return buildWebSearchPayload("automatio", results, func(result automatioWebSearchResult) webSearchHit {
+		return webSearchHit{Title: result.Title, URL: result.URL, Content: result.Description}
+	}), nil
 }
 
 // --- Brave Search -----------------------------------------------------------

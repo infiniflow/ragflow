@@ -346,11 +346,16 @@ describe('You.com key selection', () => {
   });
 });
 
-// Brave, Exa, Firecrawl, Linkup, Octen and Parallel all authenticate with a key
+// Automatio, Brave, Exa, Firecrawl, Linkup, Octen and Parallel all authenticate with a key
 // and have no keyless path, so none of them may show up as "usable" without one.
 // Exa has a free tier of 1,000 requests/month, but it is not keyless.
 describe('providers that require a key', () => {
   const cases = [
+    {
+      provider: WebSearchProvider.Automatio,
+      keyName: 'automatio_api_key',
+      key: 'automatio-test',
+    },
     {
       provider: WebSearchProvider.Brave,
       keyName: 'brave_api_key',
@@ -415,6 +420,9 @@ describe('providers that require a key', () => {
 // different one.
 describe('provider key field mapping', () => {
   it('maps every provider to its own prompt_config key', () => {
+    expect(getWebSearchApiKeyField(WebSearchProvider.Automatio)).toBe(
+      'automatio_api_key',
+    );
     expect(getWebSearchApiKeyField(WebSearchProvider.Brave)).toBe(
       'brave_api_key',
     );

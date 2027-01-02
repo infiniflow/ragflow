@@ -626,6 +626,7 @@ func TestResolveWebSearchProviderSelectsKeyedProviders(t *testing.T) {
 		apiKeyName string
 		apiKey     string
 	}{
+		{provider: "automatio", apiKeyName: "automatio_api_key", apiKey: "automatio-test"},
 		{provider: "brave", apiKeyName: "brave_api_key", apiKey: "brave-test"},
 		{provider: "exa", apiKeyName: "exa_api_key", apiKey: "exa-test"},
 		{provider: "firecrawl", apiKeyName: "firecrawl_api_key", apiKey: "firecrawl-test"},
@@ -1287,6 +1288,96 @@ func TestRetrieveOlostepWebSearch(t *testing.T) {
 				t.Fatalf("chunks = %#v, want none", chunks)
 			}
 		})
+	}
+}
+
+func TestRetrieveAutomatioWebSearch(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status  int
+		body    string
+		wantHit bool
+		wantErr string
+	}{
+		"results": {status: http.StatusOK, wantHit: true, body: `{"success": true, "data": {"results": [
+			{"url": "https://example.com/empty", "title": "No description", "description": " \t\n"},
+			{"url": "https://example.com/ragflow", "title": "RAGFlow", "description": "An open-source RAG engine."}
+		]}}`},
+		"empty results":  {status: http.StatusOK, body: `{"success":true,"data":{"results":[]}}`},
+		"error status":   {status: http.StatusUnauthorized, body: `{"error":"Invalid API key"}`, wantErr: "automatio: status 401"},
+		"null response":  {status: http.StatusOK, body: `null`, wantErr: "automatio: response must be an object"},
+		"failed search":  {status: http.StatusOK, body: `{"success":false,"data":{"results":[]}}`, wantErr: "automatio: the search did not succeed"},
+		"no data":        {status: http.StatusOK, body: `{"success":true}`, wantErr: "automatio: decode response"},
+		"null data":      {status: http.StatusOK, body: `{"success":true,"data":null}`, wantErr: "automatio: response must be an object"},
+		"object results": {status: http.StatusOK, body: `{"success":true,"data":{"results":{}}}`, wantErr: "automatio: response field results must be an array"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server, _ := startWebSearchStub(t, tc.status, tc.body)
+			payload, err := retrieveAutomatioWebSearch(t.Context(), server.Client(), server.URL, "automatio-test", "ragflow")
+			if tc.wantErr != "" {
+				if err == nil || !strings.HasPrefix(err.Error(), tc.wantErr) {
+					t.Fatalf("error = %v, want prefix %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("retrieve Automatio web search: %v", err)
+			}
+			if tc.wantHit {
+				assertWebSearchChunk(t, payload, "automatio-https://example.com/ragflow", "RAGFlow", "An open-source RAG engine.")
+			} else if chunks := payload["chunks"].([]map[string]interface{}); len(chunks) != 0 {
+				t.Fatalf("chunks = %#v, want none", chunks)
+			}
+		})
+	}
+}
+
+func TestAutomatioWebSearchDispatchSendsQueryAndCapsHits(t *testing.T) {
+	original := automatioWebSearchHTTPClient
+	t.Cleanup(func() { automatioWebSearchHTTPClient = original })
+
+	rows := make([]string, webSearchResultCount+2)
+	for i := range rows {
+		rows[i] = fmt.Sprintf(`{"url":"https://example.com/%d","title":"Page %d","description":"Text %d"}`, i, i, i)
+	}
+	var got, authorization string
+	automatioWebSearchHTTPClient = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		got, authorization = r.Method+" "+r.URL.String()+" "+string(raw), r.Header.Get("Authorization")
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(
+			`{"success":true,"data":{"results":[` + strings.Join(rows, ",") + `]}}`))}, nil
+	})}
+
+	payload, err := retrieveWebSearchWithTavily(t.Context(), resolveWebSearchProvider(map[string]interface{}{
+		"web_search_provider": "automatio", "automatio_api_key": "automatio-test",
+	}), "What is RAGFlow?", nil)
+	if err != nil {
+		t.Fatalf("dispatch Automatio web search: %v", err)
+	}
+	if want := `POST https://automatio.ai/api/v1/tools/web_search {"query":"What is RAGFlow?"}`; got != want {
+		t.Errorf("request = %s, want %s", got, want)
+	}
+	if authorization != "Bearer automatio-test" {
+		t.Errorf("Authorization = %q", authorization)
+	}
+	if chunks := payload["chunks"].([]map[string]interface{}); len(chunks) != webSearchResultCount {
+		t.Errorf("chunks = %d, want %d", len(chunks), webSearchResultCount)
+	}
+}
+
+func TestAutomatioWebSearchClientDoesNotFollowRedirects(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("the redirect was followed")
+	}))
+	t.Cleanup(target.Close)
+	redirecting := httptest.NewServer(http.RedirectHandler(target.URL, http.StatusTemporaryRedirect))
+	t.Cleanup(redirecting.Close)
+
+	_, err := retrieveAutomatioWebSearch(t.Context(), automatioWebSearchHTTPClient, redirecting.URL, "automatio-test", "ragflow")
+	if err == nil || !strings.HasPrefix(err.Error(), "automatio: status 307") {
+		t.Fatalf("error = %v, want the 307 status", err)
 	}
 }
 

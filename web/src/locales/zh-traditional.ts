@@ -1397,6 +1397,8 @@ export default {
         '如果 API 金鑰設定正確，它將利用 Tavily 進行網路搜尋作為知識庫的補充。',
       tavilyApiKeyMessage: '請輸入你的 Tavily API Key',
       // 每個 provider 一組 Tip/Message，按 provider id 字典序排列。
+      automatioApiKeyTip: '選擇 Automatio 後，將使用其搜尋結果補充知識庫檢索。',
+      automatioApiKeyMessage: '請輸入你的 Automatio API Key',
       braveApiKeyTip:
         '選擇 Brave Search 後，將使用其搜尋結果補充知識庫檢索。Brave 的所有端點都需要 Key。',
       braveApiKeyMessage: '請輸入你的 Brave Search API Key',

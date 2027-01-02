@@ -1691,6 +1691,9 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       anysearchApiKeyTip:
         'Optional. AnySearch works without a key; add a key to use your account quota. Service limits apply.',
       anysearchApiKeyMessage: 'Optional - leave blank for anonymous search',
+      automatioApiKeyTip:
+        'When Automatio is selected, its web results supplement dataset retrieval.',
+      automatioApiKeyMessage: 'Please enter your Automatio API Key',
       braveApiKeyTip:
         'When Brave Search is selected, its web results supplement dataset retrieval. Every Brave endpoint requires a key.',
       braveApiKeyMessage: 'Please enter your Brave Search API Key',

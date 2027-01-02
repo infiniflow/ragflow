@@ -1355,6 +1355,9 @@ Bu otomatik etiketleme özelliği, mevcut datasete alanına özgü bilgi katman�
         'İsteğe bağlı. AnySearch anahtarsız çalışır; hesap kotanızı kullanmak için bir anahtar ekleyin. Hizmet sınırları geçerlidir.',
       anysearchApiKeyMessage: 'İsteğe bağlı - anonim arama için boş bırakın',
       // Her sağlayıcı için bir Tip/Mesaj çifti, sağlayıcı id'sine göre alfabetik.
+      automatioApiKeyTip:
+        'Automatio seçildiğinde, web arama sonuçları dataset alımını tamamlar.',
+      automatioApiKeyMessage: 'Lütfen Automatio API anahtarınızı girin',
       braveApiKeyTip:
         'Brave Search seçildiğinde, web arama sonuçları dataset alımını tamamlar. Tüm Brave uç noktaları anahtar gerektirir.',
       braveApiKeyMessage: 'Lütfen Brave Search API anahtarınızı girin',
