@@ -117,6 +117,20 @@ def _build_agent_session(stub):
     return Session(rag, {"agent_id": "agent-1", "id": "session-1"})
 
 
+@pytest.mark.parametrize(
+    ("build_session", "sse_body"),
+    [(_build_chat_session, _chat_sse_body), (_build_agent_session, _agent_sse_body)],
+    ids=["chat", "agent"],
+)
+def test_stream_ignores_leading_utf8_bom(stub_post, build_session, sse_body):
+    answer = "first\ufeff片段"
+    stub_post.respond_with(b"\xef\xbb\xbf" + sse_body(answer), "text/event-stream")
+
+    messages = build_session(stub_post).ask("hello", stream=True)
+
+    assert [message.content for message in messages if message.content] == [answer]
+
+
 def test_chat_stream_decodes_utf8_when_content_type_omits_charset(stub_post):
     """Primary regression: no-charset header + UTF-8 SSE → correctly decoded text."""
     stub_post.respond_with(_chat_sse_body(_UNICODE_ANSWER), "text/event-stream")

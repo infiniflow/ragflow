@@ -194,10 +194,12 @@ class Session(Base):
         # instead: requests would also split an already-decoded stream on
         # Unicode line boundaries such as U+0085 inside a JSON string, which
         # cuts one event into fragments that fail to parse and are dropped.
-        for raw_line in res.iter_lines(decode_unicode=False):
+        for line_number, raw_line in enumerate(res.iter_lines(decode_unicode=False)):
             if not raw_line:
                 continue  # Skip empty lines
-            line = raw_line.decode("utf-8", errors="replace").strip()
+            # SSE permits one UTF-8 BOM at the start of the stream only.
+            encoding = "utf-8-sig" if line_number == 0 else "utf-8"
+            line = raw_line.decode(encoding, errors="replace").strip()
             if line.startswith("data:"):
                 content = line[len("data:") :].strip()
                 if content == "[DONE]":
