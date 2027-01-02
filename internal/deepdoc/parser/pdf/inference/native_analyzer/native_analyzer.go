@@ -39,6 +39,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/deepdoc/native"
+	tbl "ragflow/internal/deepdoc/parser/pdf/table"
 	deepdoctype "ragflow/internal/deepdoc/parser/type"
 )
 
@@ -56,6 +57,12 @@ const DefaultDropScore = 0.5
 type NativeAnalyzer struct {
 	modelDir  string
 	dropScore float64
+	// table is the table builder this analyzer exposes via Table(). It is
+	// injected at construction: the in-process backend gets the OSS 6-class
+	// builder bound to this analyzer, while the page service injects the V/H
+	// 2-class builder bound to its own 2-class TSR source. Keeping the builder
+	// on the analyzer makes DocAnalyzer.Table() the single builder entry point.
+	table deepdoctype.TableBuilder
 }
 
 var _ deepdoctype.DocAnalyzer = (*NativeAnalyzer)(nil)
@@ -73,7 +80,23 @@ func NewAnalyzer(modelDir string, dropScore float64) (*NativeAnalyzer, error) {
 	if !common.HasModelFiles(modelDir) {
 		return nil, fmt.Errorf("deepdoc native: missing required model files in %s", modelDir)
 	}
-	return &NativeAnalyzer{modelDir: modelDir, dropScore: dropScore}, nil
+	a := &NativeAnalyzer{modelDir: modelDir, dropScore: dropScore}
+	a.table = tbl.NewDeepDocTableBuilder(a)
+	return a, nil
+}
+
+// NewAnalyzerWithTable builds a NativeAnalyzer with an injected table builder.
+// The builder is constructed by the caller and captures whatever TSR source it
+// needs (e.g. a 2-class source for the page service); it is stored on the
+// analyzer so Table() returns it. This avoids a new analyzer struct while
+// letting different deployments expose different table capability.
+func NewAnalyzerWithTable(modelDir string, dropScore float64, table deepdoctype.TableBuilder) (*NativeAnalyzer, error) {
+	a, err := NewAnalyzer(modelDir, dropScore)
+	if err != nil {
+		return nil, err
+	}
+	a.table = table
+	return a, nil
 }
 
 // Register wires this backend into the parser as the local in-process
@@ -186,22 +209,10 @@ func (a *NativeAnalyzer) DLA(ctx context.Context, img image.Image) ([]deepdoctyp
 	return out, nil
 }
 
-// tsrCellsFn maps a native TSR result to the DeepDoc TSR cells. Override seam:
-// a downstream build variant assigns this at init/startup, before any inference
-// runs. Defaults to the inlined clamp-and-convert mapping; set once, never
-// mutated during serving.
-var tsrCellsFn = func(res native.TSRResult) []deepdoctype.TSRCell {
-	out := make([]deepdoctype.TSRCell, 0, len(res.Boxes))
-	// Clamp coordinates into the source image bounds [0, W] x [0, H] so
-	// downstream consumers never see out-of-bounds postprocess values.
-	for _, b := range res.ClampBoxes() {
-		out = append(out, deepdoctype.TSRCell{
-			X0: float64(b.X0), Y0: float64(b.Top),
-			X1: float64(b.X1), Y1: float64(b.Bottom),
-			Label: b.Label,
-		})
-	}
-	return out
+// Table returns the table builder bound to this in-process analyzer. The
+// analyzer retains its TSR method, satisfying the builder's narrow tsrClient.
+func (a *NativeAnalyzer) Table() deepdoctype.TableBuilder {
+	return a.table
 }
 
 // TSR recognises table structure from a cropped image.
@@ -214,7 +225,7 @@ func (a *NativeAnalyzer) TSR(ctx context.Context, img image.Image) ([]deepdoctyp
 	if err != nil {
 		return nil, err
 	}
-	return tsrCellsFn(res), nil
+	return tsrCells(res), nil
 }
 
 // OCRDetect detects text regions (quad boxes) in a cropped image.

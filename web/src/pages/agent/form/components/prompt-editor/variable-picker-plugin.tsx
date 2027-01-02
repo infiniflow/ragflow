@@ -315,6 +315,7 @@ function VariablePickerOptionGroup({
               data={x}
               types={types}
               className={isSelected ? 'bg-bg-card' : ''}
+              contentClassName="z-[1001]"
               click={(y) =>
                 selectOptionAndCleanUp({
                   ...x,

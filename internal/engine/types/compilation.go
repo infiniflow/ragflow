@@ -86,6 +86,12 @@ func CompilationRowType(row map[string]any) string {
 	return compilationString(row["type_kwd"])
 }
 
+// IsWikiStagingRow reports whether a row belongs in the document's Wiki snapshot.
+func IsWikiStagingRow(row map[string]any) bool {
+	kind := CompilationRowType(row)
+	return kind == "wiki_page" || kind == "wiki_section"
+}
+
 // compilationRowTypes are the type_kwd values a compiled row can carry while its
 // compile_kwd is empty - the older shape of the same rows. Reading compile_kwd
 // alone would classify such a row as a plain chunk and let a document replay
@@ -194,6 +200,11 @@ func WikiPageContent(row map[string]any) string {
 func IsNavigationRow(row map[string]any) bool {
 	role := compilationString(row["type_kwd"])
 	return role == "nav_doc" || role == "nav_cluster" || compilationString(row["compile_kwd"]) == "dataset_nav"
+}
+
+// IsRetiredPageIndexRow identifies the TOC chunk written by Python PageIndex.
+func IsRetiredPageIndexRow(row map[string]any) bool {
+	return compilationString(row["toc_kwd"]) == "toc"
 }
 
 func compilationValues(value any) []string {

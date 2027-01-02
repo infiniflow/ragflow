@@ -184,7 +184,9 @@ export const getFileLogsTableColumns = (
       },
       cell: ({ row }) => (
         <div className="text-text-primary">
-          {formatDate(row.original.process_begin_at)}
+          {formatDate(
+            row.original.process_begin_time ?? row.original.process_begin_at,
+          )}
         </div>
       ),
     },
@@ -283,7 +285,9 @@ export const getDatasetLogsTableColumns = (
       },
       cell: ({ row }) => (
         <div className="text-text-primary">
-          {formatDate(row.original.process_begin_at)}
+          {formatDate(
+            row.original.process_begin_time ?? row.original.process_begin_at,
+          )}
         </div>
       ),
     },
@@ -376,7 +380,9 @@ const FileLogsTable: FC<FileLogsTableProps> = ({
       // The pipeline log reports the legacy "Scheduled" ("5") for an enqueued
       // run; render it like the file list's queue state instead.
       status: row.original.operation_status,
-      startDate: formatDate(row.original.process_begin_at),
+      startDate: formatDate(
+        row.original.process_begin_time ?? row.original.process_begin_at,
+      ),
       duration: formatSecondsToHumanReadable(
         row.original.process_duration || 0,
       ),

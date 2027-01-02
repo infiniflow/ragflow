@@ -47,6 +47,18 @@ const collect = (
     ...overrides,
   });
 
+/** Collects the issues of an Agent that lists `tool` on its Tool node. */
+function collectWithAgentTool(tool: Record<string, unknown>) {
+  const agent = makeNode('Agent:a1', 'Agent', {
+    llm_id: 'model-1',
+    tools: [tool],
+  });
+  return collect({
+    nodes: [agent, makeNode('Tool:t1', 'Tool')],
+    edges: [makeEdge('Agent:a1', 'Tool:t1', 'tool')],
+  });
+}
+
 describe('collectCanvasIssues: orphan steps', () => {
   it('flags a node with no incident edges', () => {
     const issues = collect({
@@ -952,9 +964,16 @@ describe('collectCanvasIssues: required tool API key', () => {
     [' octen ', 'OctenSearch:s7'],
     ['GainflowSearch', 'GainflowSearch:g1'],
     [' gainflow ', 'GainflowSearch:g2'],
+    ['AutomatioSearch', 'AutomatioSearch:a1'],
+    [' automatio_search ', 'AutomatioSearch:a2'],
+    ['SerpWizSearch', 'SerpWizSearch:sw1'],
+    [' serpwiz ', 'SerpWizSearch:sw2'],
+    ['serpwiz_search', 'SerpWizSearch:sw3'],
     [' tinyfish ', 'TinyFishSearch:s8'],
     ['SpecStreamSearch', 'SpecStreamSearch:s3'],
     ['SpecStreamExtract', 'SpecStreamExtract:s4'],
+    ['ScrapeDoExtract', 'ScrapeDoExtract:d1'],
+    [' scrapedo_extract ', 'ScrapeDoExtract:d2'],
     ['PerplexitySearch', 'PerplexitySearch:p1'],
     ['perplexitysearch', 'PerplexitySearch:p2'],
     ['perplexity', 'PerplexitySearch:p3'],
@@ -982,9 +1001,12 @@ describe('collectCanvasIssues: required tool API key', () => {
     ['SearchApiSearch'],
     ['ExaSearch'],
     ['GainflowSearch'],
+    ['AutomatioSearch'],
+    ['SerpWizSearch'],
     ['OctenSearch'],
     ['SpecStreamSearch'],
     ['SpecStreamExtract'],
+    ['ScrapeDoExtract'],
     ['PerplexitySearch'],
   ])('passes a standalone %s node with an API key', (label) => {
     const issues = collect({
@@ -998,36 +1020,6 @@ describe('collectCanvasIssues: required tool API key', () => {
           x.messageKey === 'flow.apiKeyMissing',
       ),
     ).toBe(false);
-  });
-
-  it('flags an agent-embedded tool without an API key on the Tool node', () => {
-    const agent = makeNode('Agent:a1', 'Agent', {
-      llm_id: 'model-1',
-      tools: [
-        {
-          component_name: 'SofyaSearch',
-          id: 'tool-1',
-          name: 'Sofya',
-          params: { api_key: '' },
-        },
-      ],
-    });
-
-    const issues = collect({
-      nodes: [agent, makeNode('Tool:t1', 'Tool')],
-      edges: [makeEdge('Agent:a1', 'Tool:t1', 'tool')],
-    });
-
-    expect(issues).toContainEqual(
-      expect.objectContaining({
-        nodeId: 'Tool:t1',
-        toolId: 'tool-1',
-        nodeName: 'Agent:a1 / Sofya',
-        operatorLabel: 'SofyaSearch',
-        type: CanvasIssueType.MissingRequired,
-        messageKey: 'flow.apiKeyMissing',
-      }),
-    );
   });
 
   it.each([['OneCLIRequest'], ['onecli'], [' onecli_request ']])(
@@ -1205,32 +1197,34 @@ describe('collectCanvasIssues: required tool API key', () => {
     );
   });
 
-  it.each([['OctenSearch'], ['octen'], ['octensearch'], [' octen_search ']])(
-    'flags an agent-embedded %s tool without an API key on the Tool node',
-    (componentName) => {
-      const agent = makeNode('Agent:a1', 'Agent', {
-        llm_id: 'model-1',
-        tools: [
-          {
-            component_name: componentName,
-            id: 'tool-4',
-            name: 'Octen',
-            params: { api_key: '', top_n: 5 },
-          },
-        ],
-      });
+  it.each([
+    ['Sofya', { component_name: 'SofyaSearch' }],
+    ['Octen', { component_name: 'OctenSearch' }],
+    ['Octen', { component_name: 'octen' }],
+    ['Octen', { component_name: 'octensearch' }],
+    ['Octen', { component_name: ' octen_search ' }],
+    ['Scrape.do', { component_name: 'ScrapeDoExtract' }],
+    ['Scrape.do', { component_name: 'scrapedoextract' }],
+    ['Scrape.do', { component_name: ' scrapedo_extract ' }],
+    [
+      'Scrape.do',
+      { component_name: 'CustomReader', function_name: 'scrapedo_extract' },
+    ],
+    [
+      'Automatio',
+      { component_name: 'CustomSearch', function_name: 'automatio_search' },
+    ],
+  ])(
+    'flags an agent-embedded %s tool %j without an API key on the Tool node',
+    (name, record) => {
+      const tool = { ...record, id: 'tool-4', name, params: { api_key: '' } };
 
-      const issues = collect({
-        nodes: [agent, makeNode('Tool:t1', 'Tool')],
-        edges: [makeEdge('Agent:a1', 'Tool:t1', 'tool')],
-      });
-
-      expect(issues).toContainEqual(
+      expect(collectWithAgentTool(tool)).toContainEqual(
         expect.objectContaining({
           nodeId: 'Tool:t1',
           toolId: 'tool-4',
-          nodeName: 'Agent:a1 / Octen',
-          operatorLabel: componentName,
+          nodeName: `Agent:a1 / ${name}`,
+          operatorLabel: record.component_name,
           type: CanvasIssueType.MissingRequired,
           messageKey: 'flow.apiKeyMissing',
         }),
@@ -1275,6 +1269,43 @@ describe('collectCanvasIssues: required tool API key', () => {
       );
     },
   );
+
+  it('flags embedded SerpWiz aliases when api_key is blank', () => {
+    for (const alias of [
+      'SerpWizSearch',
+      'serpwiz',
+      'serpwizsearch',
+      ' serpwiz_search ',
+    ]) {
+      const issues = collect({
+        nodes: [
+          makeNode('Agent:a1', 'Agent', {
+            llm_id: 'model-1',
+            tools: [
+              {
+                component_name: alias,
+                id: 'tool-sw',
+                name: 'SerpWiz',
+                params: { api_key: '', top_n: 10 },
+              },
+            ],
+          }),
+          makeNode('Tool:t1', 'Tool'),
+        ],
+        edges: [makeEdge('Agent:a1', 'Tool:t1', 'tool')],
+      });
+      expect(issues).toContainEqual(
+        expect.objectContaining({
+          nodeId: 'Tool:t1',
+          toolId: 'tool-sw',
+          nodeName: 'Agent:a1 / SerpWiz',
+          operatorLabel: alias,
+          type: CanvasIssueType.MissingRequired,
+          messageKey: 'flow.apiKeyMissing',
+        }),
+      );
+    }
+  });
 
   it.each([
     ['TinyFishSearch'],

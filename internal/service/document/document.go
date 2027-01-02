@@ -111,6 +111,8 @@ type DocumentResponse struct {
 	RestoredVersion *int64  `json:"restored_version,omitempty"`
 	IngestionStatus string  `json:"ingestion_status"`
 	Status          *string `json:"status,omitempty"`
+	CreateTime      *int64  `json:"create_time,omitempty"`
+	UpdateTime      *int64  `json:"update_time,omitempty"`
 	CreatedAt       string  `json:"created_at"`
 	UpdatedAt       string  `json:"updated_at"`
 }

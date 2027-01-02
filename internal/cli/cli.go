@@ -62,6 +62,7 @@ const (
 	OutputFormatTable OutputFormat = "table" // Table format with borders
 	OutputFormatPlain OutputFormat = "plain" // Plain text, space-separated (no borders)
 	OutputFormatJSON  OutputFormat = "json"  // JSON format (reserved for future use)
+	OutputFormatCSV   OutputFormat = "csv"   // RFC 4180 CSV
 )
 
 type CommandLineMode string
@@ -195,6 +196,7 @@ func ReadAPIServerConfig(defaultApiServerConfig *APIServerConfig, configFile str
 		}
 	}
 
+	applyDesktopDaemonEndpoint(defaultApiServerConfig)
 	if defaultApiServerConfig.IP == "" {
 		defaultApiServerConfig.IP = "127.0.0.1"
 	}
@@ -243,6 +245,8 @@ func ParseArgs(args []string) (*CommandLineConfig, error) {
 					commandLineConfig.OutputFormat = OutputFormatPlain
 				case "json":
 					commandLineConfig.OutputFormat = OutputFormatJSON
+				case "csv":
+					commandLineConfig.OutputFormat = OutputFormatCSV
 				default:
 					commandLineConfig.OutputFormat = OutputFormatTable
 				}
@@ -590,7 +594,7 @@ func ParseArgs(args []string) (*CommandLineConfig, error) {
 	case DeepDocMode:
 		DeepDocConfig := &DeepDocServerConfig{
 			DeepDocHost: "127.0.0.1",
-			DeepDocPort: 9384,
+			DeepDocPort: 9388,
 		}
 
 		for i := 0; i < len(args); i++ {
@@ -694,7 +698,7 @@ Options:
   -u, --user string      Username for authentication
   -p, --password string  Password for authentication
   -f, --config string    Path to config file (YAML format)
-  -o, --output string    Output format: table, plain, json (search defaults to json)
+  -o, --output string    Output format: table, plain, json, csv (search defaults to json)
   -v, --verbose          Enable verbose logging (shows debug info)
   --admin                Run in admin mode
   --help                 Show this help message
@@ -1212,7 +1216,7 @@ Commands (User Mode):
   CREATE KEY;                                            - Create new API key
   ADD PROVIDER 'name';                                   - Create a provider without API key
   ADD PROVIDER 'name' INSTANCE 'instance' KEY 'api_key'; - Create a provider instance with API key
-  DROP KEY 'api_key';                                    - Delete an API key
+  DROP KEY 'key_id';                                     - Delete an API key
   DELETE PROVIDER 'name';                                - Delete a provider
   SET KEY 'api_key';                                     - Set and validate API key
   SHOW KEY;                                              - Show current API key
@@ -1353,7 +1357,7 @@ Options:
   -h, --help             Show this help message
 
 Output:
-  Default output format is JSON. Use --output plain or --output table for other formats.
+  Default output format is JSON. Use --output plain, --output table, or --output csv for other formats.
 
 Examples:
   search "neural networks"                          # Search all datasets

@@ -178,7 +178,7 @@ func TestProjectEngineRowToChunk(t *testing.T) {
 		"important_kwd":       []interface{}{"foo", "bar"},
 		"question_kwd":        []string{"q1", "q2"},
 		"summary":             "a summary",
-		"extra":               `{"annotation":"preserved"}`,
+		"extra":               map[string]any{"annotation": "preserved"},
 	}
 	got := ProjectEngineRowToChunk(row)
 	if got["text"] != "the body" {
@@ -193,7 +193,7 @@ func TestProjectEngineRowToChunk(t *testing.T) {
 	if got["summary"] != "a summary" {
 		t.Fatalf("summary = %v", got["summary"])
 	}
-	if got["extra"] != row["extra"] {
+	if got["extra"].(map[string]any)["annotation"] != "preserved" {
 		t.Fatalf("extra = %v, want %v", got["extra"], row["extra"])
 	}
 	// must not mutate source
@@ -465,7 +465,7 @@ func TestResolvePostChunkNodes_DeterministicOrder(t *testing.T) {
 }
 
 func TestProjectImageDescriptionForEdit(t *testing.T) {
-	row := ProjectEngineRowToChunk(map[string]any{"extra": `{"source_image_id":"kb-1-x"}`, "content_with_weight": "a description"})
+	row := ProjectEngineRowToChunk(map[string]any{"extra": map[string]any{"source_image_id": "kb-1-x"}, "content_with_weight": "a description"})
 	if entity.SourceImageID(row) != "kb-1-x" {
 		t.Fatalf("edit lost image identity: %v", row)
 	}

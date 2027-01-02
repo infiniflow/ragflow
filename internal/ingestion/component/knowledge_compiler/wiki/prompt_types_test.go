@@ -17,12 +17,10 @@
 package wiki
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
-	"gopkg.in/yaml.v3"
+	"ragflow/internal/ingestion/component/knowledge_compiler/internal/templatetest"
 )
 
 func TestWikiMapPromptCanonicalTypeGuidance(t *testing.T) {
@@ -48,26 +46,10 @@ func TestWikiMapPromptCanonicalTypeGuidance(t *testing.T) {
 }
 
 func TestWikiMapPromptBuiltinTypeRules(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", "knowledge_compile", "templates", "wiki.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var template struct {
-		Config map[string]any `yaml:"config"`
-	}
-	if err := yaml.Unmarshal(data, &template); err != nil {
-		t.Fatal(err)
-	}
-	prompt, _ := buildWikiMapPrompt("doc-1", nil, template.Config, "English")
+	cfg := templatetest.LoadConfig(t, "wiki.yaml")
+	prompt, _ := buildWikiMapPrompt("doc-1", nil, cfg, "English")
 	for _, section := range []string{"entity", "relation"} {
-		for _, raw := range wikiTemplateFields(template.Config, section) {
-			field := raw.(map[string]any)
-			for _, key := range []string{"description", "rule"} {
-				if want := strings.TrimSpace(field[key].(string)); !strings.Contains(prompt, want) {
-					t.Errorf("MAP prompt missing builtin %s %s: %q", section, key, want)
-				}
-			}
-		}
+		templatetest.CheckFields(t, cfg, section, prompt, "description", "rule")
 	}
 }
 
@@ -112,6 +94,25 @@ func TestWikiMapPromptTypeGuidanceLocalization(t *testing.T) {
 				t.Error("selected wrong-language guidance")
 			}
 		})
+	}
+}
+
+func TestWikiMapPromptPreservesBlankTypeRules(t *testing.T) {
+	// The versioned MAP cache assumes the same type guidance for the same
+	// template. An explicit blank must keep suppressing the English rule.
+	cfg := map[string]any{
+		"entity": map[string]any{"fields": []any{map[string]any{
+			"type": "sensor", "rule": map[string]any{"zh": "  ", "en": "Unexpected entity rule."},
+		}}},
+		"relation": map[string]any{"fields": []any{map[string]any{
+			"type": "calibrates", "rule": map[string]string{"zh": "", "en": "Unexpected relation rule."},
+		}}},
+	}
+	prompt, _ := buildWikiMapPrompt("doc-1", nil, cfg, "Chinese")
+	for _, rule := range []string{"Unexpected entity rule.", "Unexpected relation rule."} {
+		if strings.Contains(prompt, rule) {
+			t.Errorf("blank localized rule fell back to %q", rule)
+		}
 	}
 }
 

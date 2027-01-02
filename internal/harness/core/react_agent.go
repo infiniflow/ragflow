@@ -472,12 +472,25 @@ func (a *ReActAgent[M]) runAfterAgent(ctx *context.Context, state *TypedReActAge
 func buildModelInputFromState[M MessageType](messages []M, instruction string) []M {
 	var msgs []M
 	if instruction != "" {
-		msgs = append(msgs, any(schema.SystemMessage(instruction)).(M))
+		msgs = append(msgs, newSystemMsg[M](instruction))
 	}
-	for _, m := range messages {
-		msgs = append(msgs, m)
+	return append(msgs, messages...)
+}
+
+// newSystemMsg mirrors newUserMsg: MessageType is sealed to exactly
+// *schema.Message and *schema.AgenticMessage, so dispatch on M to build the
+// matching system message. schema.SystemMessage always returns *schema.Message,
+// which panicked when asserted to M for the agentic variant.
+func newSystemMsg[M MessageType](content string) M {
+	var zero M
+	switch any(zero).(type) {
+	case *schema.Message:
+		return any(schema.SystemMessage(content)).(M)
+	case *schema.AgenticMessage:
+		return any(schema.SystemAgenticMessage(content)).(M)
+	default:
+		panic(fmt.Sprintf("unsupported message type %T", zero))
 	}
-	return msgs
 }
 
 func setOutputToSession[M MessageType](ctx context.Context, msg M, key string) {

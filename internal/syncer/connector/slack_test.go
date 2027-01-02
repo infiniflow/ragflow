@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1289,5 +1290,117 @@ func TestSlackConnectorJoinRestrictedToSelectedChannels(t *testing.T) {
 	}
 	if joinCalls.Load() != 2 {
 		t.Fatalf("join calls after regex selected channel = %d, want 2", joinCalls.Load())
+	}
+}
+
+func TestSlackConnectorOpenSyncDecodesOnlySlackEntities(t *testing.T) {
+	for _, tc := range []struct{ name, text, want, bob string }{
+		{"operators and URL", "Use x &lt; 3 &amp;&amp; x &gt; 0; /export?id=1&amp;copy=2", "Use x < 3 && x > 0; /export?id=1&copy=2", ""},
+		{"single decoding", "Show &amp;lt; and &amp;amp;", "Show &lt; and &amp;", ""},
+		{"other entities stay literal", "Keep &copy; &quot; &#60; and &#x3c;", "Keep &copy; &quot; &#60; and &#x3c;", ""},
+		{"literal mention syntax", "Write &lt;@U456&gt; in docs", "Write <@U456> in docs", ""},
+		{"real mention", "Hi <@U456> &amp; all", "Hi @Bob & all", ""},
+		{"display name preserves entities", "Hi <@U456> &amp; all", "Hi @Bob &amp; Co <team> & all", "Bob &amp; Co <team>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withSlackTestHooks(t)
+			fixtures := &slackTestFixtures{
+				channelsJSON:     `{"ok":true,"channels":[{"id":"C1","name":"general","is_member":true}],"response_metadata":{"next_cursor":""}}`,
+				historyByChannel: map[string]string{"C1": slackHistoryBody(`{"type":"message","ts":"1700000000.000001","user":"U123","text":` + strconv.Quote(tc.text) + `}`)},
+				usersByID:        map[string]string{"U123": slackUserAlice(), "U456": slackUserBob()},
+			}
+			if tc.bob != "" {
+				fixtures.usersByID["U456"] = strings.ReplaceAll(slackUserBob(), "Bob", tc.bob)
+			}
+			connector := mustSlackConnector(t, newTestSlackServer(t, fixtures).URL, nil)
+			session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			documents := collectSlackDocuments(t, session)
+			if len(documents) != 1 {
+				t.Fatalf("got %d documents", len(documents))
+			}
+			doc := documents[0]
+			if string(doc.Blob) != tc.want {
+				t.Fatalf("blob = %q, want %q", doc.Blob, tc.want)
+			}
+			if doc.SizeBytes != int64(len(tc.want)) {
+				t.Fatalf("size = %d", doc.SizeBytes)
+			}
+			if doc.SourceID != "C1__1700000000.000001" {
+				t.Fatalf("source ID = %q", doc.SourceID)
+			}
+			if doc.SemanticIdentifier != "Alice in #general: "+tc.want {
+				t.Fatalf("semantic = %q", doc.SemanticIdentifier)
+			}
+		})
+	}
+}
+
+func TestSlackChannelRegexMatchesTheWholeName(t *testing.T) {
+	all := []slackChannel{
+		{ID: "C1", Name: "general"},
+		{ID: "C2", Name: "random"},
+		{ID: "C3", Name: "general-private-hr"},
+		{ID: "C4", Name: "devrandom"},
+		{ID: "C5", Name: "devops-secrets"},
+		{ID: "C6", Name: "eng-api"},
+		{ID: "C7", Name: "ops-oncall"},
+	}
+	names := func(channels []slackChannel) []string {
+		out := make([]string, 0, len(channels))
+		for _, channel := range channels {
+			out = append(out, channel.Name)
+		}
+		return out
+	}
+	cases := []struct {
+		name     string
+		patterns []string
+		want     []string
+	}{
+		{"top-level alternation", []string{"general|random"}, []string{"general", "random"}},
+		{"alternation with wildcards", []string{"eng-.*|ops-.*"}, []string{"eng-api", "ops-oncall"}},
+		{"overlapping patterns list a channel once", []string{"gen.*", "general"}, []string{"general", "general-private-hr"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := filterSlackChannels(all, tc.patterns, true)
+			if err != nil {
+				t.Fatalf("filterSlackChannels: %v", err)
+			}
+			if strings.Join(names(got), ",") != strings.Join(tc.want, ",") {
+				t.Fatalf("filterSlackChannels(%q) = %v, want %v", tc.patterns, names(got), tc.want)
+			}
+			for _, channel := range all {
+				wantSelected := false
+				for _, name := range tc.want {
+					wantSelected = wantSelected || name == channel.Name
+				}
+				if got := slackChannelSelected(channel, tc.patterns, true); got != wantSelected {
+					t.Fatalf("slackChannelSelected(%q, %q) = %v, want %v", channel.Name, tc.patterns, got, wantSelected)
+				}
+			}
+		})
+	}
+}
+
+func TestSlackChannelRegexRejectsPatternsThatOnlyCompileWhenWrapped(t *testing.T) {
+	all := []slackChannel{{ID: "C1", Name: "general"}, {ID: "C2", Name: "random"}, {ID: "C3", Name: "devrandom"}}
+	for _, pattern := range []string{"general)|(?:random", "(unclosed", "[a-"} {
+		_, err := filterSlackChannels(all, []string{pattern}, true)
+		var validationErr *ConnectorValidationError
+		if !errors.As(err, &validationErr) {
+			t.Fatalf("filterSlackChannels(%q) error = %v, want ConnectorValidationError", pattern, err)
+		}
+		if slackChannelSelected(slackChannel{ID: "C3", Name: "devrandom"}, []string{pattern}, true) {
+			t.Fatalf("slackChannelSelected must not select a channel through malformed pattern %q", pattern)
+		}
+	}
+	got, err := filterSlackChannels(all, []string{"general|random"}, true)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("filterSlackChannels(general|random) = %v, %v, want 2 channels", got, err)
 	}
 }

@@ -81,7 +81,7 @@ func TestXiaomiOCRPDFSelectedPage(t *testing.T) {
 		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"# Analysis\n\nMass is \\(mc^2\\).\n\n<fcel>A<fcel>B<nl><fcel>first\nsecond\n\n<fcel>\\(x+y\\)<nl>"}}]}`))
 	}))
 	defer server.Close()
-	setXiaomiOCRFixtureEndpoint(t, db, server.URL)
+	setPageOCRFixtureEndpoint(t, db, server.URL)
 	for _, tc := range []struct{ name, ref string }{{"model ID", "model-b"}, {"composite selector", composite}} {
 		t.Run(tc.name, func(t *testing.T) {
 			setup := schema.ParserSetup{
@@ -157,7 +157,7 @@ func TestXiaomiOCRPDFPreservesSeparateTables(t *testing.T) {
 				_, _ = fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}]}`, tc.markdown)
 			}))
 			defer server.Close()
-			setXiaomiOCRFixtureEndpoint(t, db, server.URL)
+			setPageOCRFixtureEndpoint(t, db, server.URL)
 
 			setups := map[string]schema.ParserSetup{
 				"pdf": {"parse_method": "xiaomiocr", "layout_recognizer": composite},
@@ -187,7 +187,7 @@ func TestXiaomiOCRPDFPreservesSeparateTables(t *testing.T) {
 	}
 }
 
-func setXiaomiOCRFixtureEndpoint(t *testing.T, db *gorm.DB, serverURL string) {
+func setPageOCRFixtureEndpoint(t *testing.T, db *gorm.DB, serverURL string) {
 	t.Helper()
 	extra, _ := json.Marshal(map[string]string{"base_url": serverURL + "/v1"})
 	if err := db.Model(&entity.TenantModelInstance{}).Where("id = ?", "instance-b").Update("extra", string(extra)).Error; err != nil {

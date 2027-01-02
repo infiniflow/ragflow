@@ -39,6 +39,9 @@ func CreateUser(ctx context.Context, db *gorm.DB, user *entity.User, tenant *ent
 		if err := tx.Create(userTenant).Error; err != nil {
 			return fmt.Errorf("failed to create user tenant relation: %w", err)
 		}
+		if rootFile.UserID == "" {
+			rootFile.UserID = user.ID
+		}
 		if err := tx.Create(rootFile).Error; err != nil {
 			return fmt.Errorf("failed to create root folder: %w", err)
 		}

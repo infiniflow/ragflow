@@ -27,12 +27,11 @@ Example: The API key is already set via environment variable, and you only want 
 >>> python test.py --agent-id YourAgentID
 """
 
-from argparse import Namespace, ArgumentParser
-
-# Add current script directory to Python module search path to locate ragflow_sdk package
 import os
 import sys
+from argparse import ArgumentParser, Namespace
 
+# Add current script directory to Python module search path to locate ragflow_sdk package
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ragflow_sdk import RAGFlow
 
@@ -81,9 +80,12 @@ def main():
         print("\n==================== Miss R =====================\n")
 
         cont = ""
-        for ans in session.ask(question, stream=True):
-            print(ans.content[len(cont) :], end="", flush=True)
-            cont = ans.content
+        try:
+            for ans in session.ask(question, stream=True):
+                print(ans.content[len(cont) :], end="", flush=True)
+                cont = ans.content
+        except RuntimeError as exc:
+            print(f"\nStream interrupted. {exc}")
 
 
 if __name__ == "__main__":

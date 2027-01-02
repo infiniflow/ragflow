@@ -37,7 +37,6 @@
 package service
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -49,8 +48,6 @@ import (
 
 	"ragflow/internal/common"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
-	"ragflow/internal/ingestion/component/knowledge_compiler/structure"
-	"ragflow/internal/ingestion/component/progress"
 )
 
 // MemoryCompileKinds lists the built-in pipelines the memory feature runs, in
@@ -137,7 +134,7 @@ func memoryCompileScope(memoryID string) string {
 // happened. The structure prompt renders guideline.rules_for_time with this
 // value, and falls back to the wall clock when it is absent — which turns every
 // "March 29" in an imported 2024 conversation into a 2026 date.
-func withObservationTime(config map[string]any, at time.Time) map[string]any {
+func withObservationTime(config map[string]any, clock memoryConversationClock) map[string]any {
 	pinned := make(map[string]any, len(config)+1)
 	for key, value := range config {
 		pinned[key] = value
@@ -148,7 +145,11 @@ func withObservationTime(config map[string]any, at time.Time) map[string]any {
 			options[key] = value
 		}
 	}
-	options["observation_time"] = at.Format("2006-01-02")
+	observationTime := clock.original
+	if observationTime == "" {
+		observationTime = clock.at.Format(time.DateOnly)
+	}
+	options["observation_time"] = observationTime
 	pinned["options"] = options
 	return pinned
 }
@@ -201,85 +202,6 @@ func withMemoryPromptOverrides(config map[string]any, mem *CreateMemoryResponse)
 	return pinned
 }
 
-// compileMemoryKind runs one memory pipeline over the conversation's windows.
-func (s *MemoryMessageService) compileMemoryKind(ctx context.Context, mem *CreateMemoryResponse, kind string, chunks []kccommon.Chunk, llmRef, sourceID, taskID string, conversationAt time.Time, windowSources map[string]memoryFactSource) ([]extractedMemory, error) {
-	template, err := builtinMemoryTemplate(kind)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errPermanentMemoryTask, err)
-	}
-	templateConfig := withObservationTime(map[string]any(template.Config), conversationAt)
-	templateConfig = withMemoryPromptOverrides(templateConfig, mem)
-
-	deps, err := kccommon.ResolveDeps(ctx, mem.TenantID, llmRef, mem.EmbdID)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w: resolve compile deps: %w", errPermanentMemoryTask, errModelConfigUnavailable, err)
-	}
-	deps.TenantID = mem.TenantID
-	deps.DatasetID = memoryCompileScope(mem.ID)
-	deps.Progress = progress.Window{Span: 1}
-	if s.kvrocksClient != nil {
-		deps.MapCheckpoints = s.kvrocksClient
-	}
-
-	param := kccommon.Param{
-		LLMID:          llmRef,
-		EmbeddingModel: mem.EmbdID,
-		TemplateID:     template.ID,
-		TemplateConfig: templateConfig,
-		Variant:        kccommon.VariantStructure,
-		// One window per call. The windows are hindsight's 3000-character
-		// retain chunks; handing the whole conversation over in one window-packed
-		// batch makes the model summarise a hundred turns into a few dozen rows
-		// instead of extracting each claim, and a fact that was never written
-		// cannot be recalled later whatever the retrieval does.
-		ChunksPerBatch: 1,
-	}.Defaults()
-
-	inputs := kccommon.Inputs{
-		Chunks:         chunks,
-		DocID:          sourceID,
-		LLMID:          llmRef,
-		EmbeddingModel: mem.EmbdID,
-		VariantSpecific: map[string]any{
-			"parser_config": templateConfig,
-		},
-	}
-
-	outputs, err := structure.Run(ctx, deps, param, inputs)
-	if err != nil {
-		return nil, fmt.Errorf("%w: pipeline %s: %w", errMemoryChatCall, kind, err)
-	}
-	items := memoryItemsFromProducts(outputs.Products, kind, sourceID, taskID, conversationAt, memoryScopeContext(mem), windowSources)
-	if len(items) > 0 || !memoryChunksHaveSubstance(chunks) {
-		return items, nil
-	}
-	// The extractor can answer with a valid but empty item list. The compiler
-	// accepts that (the JSON parsed, there was no error), the task completes
-	// with "No memory extracted from raw message.", and the window is then
-	// unanswerable for the rest of the run whatever the retrieval does. Measured
-	// on this box: the same window produced 8 facts on one call and 0 on the
-	// next, so the empty answer is a sampling outcome, not a property of the
-	// text. Re-reading the window is the only way to tell the two apart, and it
-	// costs one call only for the windows that would otherwise be lost.
-	//
-	// Only memory windows are retried: an empty section is a normal answer for
-	// tree/page_index/claim compilation (a heading chunk carries no claim), so
-	// the expectation is declared here rather than in the shared compiler.
-	for attempt := 1; attempt <= memoryEmptyExtractionRetries && len(items) == 0; attempt++ {
-		deps.MapCheckpointAttempt = attempt
-		common.Warn(fmt.Sprintf(
-			"memory: %s extracted nothing from %s (%d rune(s), attempt %d/%d), re-reading the window",
-			kind, sourceID, memoryChunkRunes(chunks), attempt, memoryEmptyExtractionRetries,
-		))
-		outputs, err = structure.Run(ctx, deps, param, inputs)
-		if err != nil {
-			return nil, fmt.Errorf("%w: pipeline %s: %w", errMemoryChatCall, kind, err)
-		}
-		items = memoryItemsFromProducts(outputs.Products, kind, sourceID, taskID, conversationAt, memoryScopeContext(mem), windowSources)
-	}
-	return items, nil
-}
-
 const (
 	// memoryEmptyExtractionRetries bounds the re-reads of one window whose
 	// extraction came back empty. Two is enough to recover the measured cases
@@ -314,7 +236,7 @@ func memoryChunkText(chunk kccommon.Chunk) string {
 }
 
 // memoryItemsFromProducts turns compiled rows into memory items.
-func memoryItemsFromProducts(products []kccommon.Product, kind string, sourceID, taskID string, conversationAt time.Time, context string, windowSources map[string]memoryFactSource) []extractedMemory {
+func memoryItemsFromProducts(products []kccommon.Product, kind, taskID string, conversationAt time.Time, context string, windowSources map[string]memoryFactSource) []extractedMemory {
 	items := make([]extractedMemory, 0, len(products))
 	for _, product := range products {
 		payload := map[string]any{}
@@ -348,7 +270,7 @@ func memoryItemsFromProducts(products []kccommon.Product, kind string, sourceID,
 		}
 	}
 	if len(items) > 0 {
-		common.Info(fmt.Sprintf("memory: %s compiled %d item(s) from %s (task %s)", kind, len(items), sourceID, taskID))
+		common.Info(fmt.Sprintf("memory: %s compiled %d item(s) for task %s", kind, len(items), taskID))
 	}
 	return items
 }
@@ -455,6 +377,18 @@ var memoryOccurredStartPatterns = []struct {
 	{regexp.MustCompile(`\blast month\b`), -30},
 	{regexp.MustCompile(`\bthis month\b`), 0},
 	{regexp.MustCompile(`\bnext month\b`), 30},
+	{regexp.MustCompile(`昨晚`), -1},
+	{regexp.MustCompile(`昨天`), -1},
+	{regexp.MustCompile(`今天`), 0},
+	{regexp.MustCompile(`今早`), 0},
+	{regexp.MustCompile(`今晚`), 0},
+	{regexp.MustCompile(`明天`), 1},
+	{regexp.MustCompile(`上周`), -7},
+	{regexp.MustCompile(`本周`), 0},
+	{regexp.MustCompile(`下周`), 7},
+	{regexp.MustCompile(`上个月`), -30},
+	{regexp.MustCompile(`本月`), 0},
+	{regexp.MustCompile(`下个月`), 30},
 }
 
 // inferMemoryOccurredStart fills an event's missing window from the row's own

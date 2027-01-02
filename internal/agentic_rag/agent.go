@@ -809,7 +809,7 @@ func Run(ctx context.Context, in Input) (RunOutput, error) {
 	instruction := tmpl.Content
 	var digest *OntologyDigest
 	if mode != ontologyModeOff {
-		binding := ontologyBinding{
+		binding := OntologyBinding{
 			UserID:   in.UserID,
 			TenantID: in.TenantID,
 			Config:   *in.Ontology,
@@ -1711,7 +1711,7 @@ func answerFromClaims(
 		req = append(req, schema.SystemMessage(instruction))
 		req = append(req, messages...)
 		req = append(req, schema.UserMessage(prompt))
-		resp, err := m.Generate(ctx, req)
+		resp, err := m.Generate(ctx, req, models.WithModelCallTask(models.ModelCallTaskAgenticRAG))
 		if err != nil {
 			return "", err
 		}
@@ -1875,7 +1875,7 @@ func finalizeOnce(ctx context.Context, m *models.EinoChatModel, msgs []*schema.M
 			ctx, cancel = context.WithTimeoutCause(ctx, finalizeTimeout, fmt.Errorf("final answer synthesis timed out after %s", finalizeTimeout))
 			defer cancel()
 		}
-		resp, err := m.Generate(ctx, msgs)
+		resp, err := m.Generate(ctx, msgs, models.WithModelCallTask(models.ModelCallTaskAgenticRAG))
 		if err != nil {
 			return "", withCancellationCause(ctx, err)
 		}
@@ -1905,7 +1905,7 @@ func streamFinalizeOnce(ctx context.Context, m *models.EinoChatModel, msgs []*sc
 		defer idleTimer.Stop()
 	}
 
-	sr, err := m.Stream(callCtx, msgs)
+	sr, err := m.Stream(callCtx, msgs, models.WithModelCallTask(models.ModelCallTaskAgenticRAG))
 	if err != nil {
 		return "", withCancellationCause(callCtx, err)
 	}

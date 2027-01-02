@@ -89,6 +89,7 @@ import (
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
+	"ragflow/internal/ingestion/chunkcache"
 	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/progress"
 	"ragflow/internal/ingestion/component/schema"
@@ -136,6 +137,7 @@ type ParserComponent struct {
 	setups                  map[string]schema.ParserSetup
 	enableVisionEnhancement bool
 	vision                  visionSettings
+	cache                   chunkcache.Store
 }
 
 // visionSettings carries the global vision-enhancement choices. They sit at the
@@ -173,9 +175,7 @@ func NewParserComponent(params map[string]any) (runtime.Component, error) {
 	if params == nil {
 		return &ParserComponent{setups: s}, nil
 	}
-	// Canvases saved by the -era frontend nest the per-family setups
-	// under a "setups" key; lift them so every family lands at the top level.
-	params = schema.FlattenLegacyParserSetups(params)
+	params = schema.NormalizeParserSetups(params)
 	// Normalize the image setup BEFORE the default overlay below. The image
 	// default carries ocr_enabled:true (new contract); if a legacy VLM-ref
 	// canvas were merged first, that default switch would flip OCR on and
@@ -364,9 +364,7 @@ func defaultSetups() map[string]schema.ParserSetup {
 			"remove_toc":           false,
 			"remove_header_footer": false,
 		},
-		"spreadsheet": {
-			"parse_method": "deepdoc",
-		},
+		"spreadsheet": {},
 		"doc": {
 			"remove_toc":           false,
 			"remove_header_footer": false,
@@ -512,6 +510,7 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	if lang := globals.GlobalOrInput(ctx, inputs, "lang", ""); lang != "" {
 		inputs["lang"] = lang
 	}
+	lang, _ := getString(inputs, "lang")
 
 	// 2. Resolve the file family from the inputs. When the family
 	//    is known, dispatchParse returns a typed parser payload.
@@ -529,6 +528,22 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 		warning := fmt.Sprintf("file %q: requested format %s does not match detected format %s; continuing with the %s parser", filename, requestedType, fileTypeExt, fileTypeExt)
 		common.Warn(warning)
 		reportParserWarnings(ctx, []string{warning})
+	}
+	cacheStore := c.parserCacheStore()
+	cacheKey := ""
+	if cacheStore != nil && ctx.Err() == nil && (selectionErr == nil || fileTypeExt == utility.FileTypeOTHER) {
+		cacheKey = parserCacheKey(ctx, binary, filename, requestedType, fileTypeExt, inputs, c, lang, docID)
+		if cacheKey != "" {
+			if raw, hit := chunkcache.Get(ctx, cacheStore, cacheKey); hit {
+				bucket, _ := getString(inputs, "bucket")
+				path, _ := getString(inputs, "path")
+				if cachedOut, warnings, ok := decodeParserCachePayload(ctx, cacheStore, []byte(raw), filename, lang, docID, bucket, path); ok {
+					reportParserWarnings(ctx, warnings)
+					globals.PublishGlobals(ctx, cachedOut)
+					return cachedOut, nil
+				}
+			}
+		}
 	}
 	parsePagesOn := pdfPageProgressSupported(fileTypeExt, setups)
 	headerEnhanceOn := spreadsheetHeaderEnhancementEnabled(fileTypeExt, setups)
@@ -653,7 +668,6 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 		wrapped := fmt.Errorf("parser: %w", err)
 		return nil, wrapped
 	}
-	lang, _ := getString(inputs, "lang")
 	out = buildParserOutputs(ctx, dispatched, filename, binary, lang)
 	out["file_type"] = string(fileTypeExt)
 	// Forward the storage references so a downstream chunker can
@@ -680,6 +694,15 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	// callbacks) is owned by the canvas framework (realComponentBody),
 	// not by this component, so we return the work result directly.
 	parseSucceeded = true
+	if cacheStore != nil && cacheKey != "" {
+		cacheCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if payload, err := encodeParserCachePayload(cacheCtx, cacheStore, cacheKey, fileTypeExt, out, dispatched.Warnings); err == nil {
+			chunkcache.Set(cacheCtx, cacheStore, cacheKey, string(payload))
+		} else {
+			common.Warn("parser: encode cache payload failed", zap.Error(err))
+		}
+	}
 	return out, nil
 }
 

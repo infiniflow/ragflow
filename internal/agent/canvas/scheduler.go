@@ -169,6 +169,7 @@ func statePre(ctx context.Context, in map[string]any, state *CanvasState) (map[s
 	// the upstream outputs the state post handler already wrote.
 	if state != nil {
 		if ctxState, _ := runtime.GetStateFromContext(ctx); ctxState != nil && ctxState != state {
+			ctxState.RestoreRetrieval(state)
 			localHistory := state.SnapshotHistory()
 			contextHistory := ctxState.SnapshotHistory()
 			localMemory := state.SnapshotMemory()
@@ -253,6 +254,7 @@ func statePost(ctx context.Context, out map[string]any, state *CanvasState) (map
 		state.ReplaceNamespaces(sysNS, envNS, globalsNS)
 		state.SetHistory(ctxState.SnapshotHistory())
 		state.SetMemory(ctxState.SnapshotMemory())
+		state.SaveRetrieval(ctxState)
 	}
 	return out, nil
 }
@@ -392,7 +394,7 @@ func nodeFinishedNow(ctx context.Context, state *CanvasState, cpnID, componentNa
 // Topology rules:
 //
 //   - For every cpn_id in c.Components: add a Lambda node.
-//   - For every (cpn_id, upstream) edge: cpn.AddInput(upstream).
+//   - Give each node one data input and observe its other execution dependencies.
 //   - For components with no upstream (Begin nodes): wire an empty input
 //     from compose.START so eino knows they are start candidates.
 //   - For components with no downstream (terminals): wire them to the
@@ -443,6 +445,7 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 			st.Path = append([]string(nil), ctxState.Path...)
 			st.SetHistory(ctxState.SnapshotHistory())
 			st.SetMemory(ctxState.SnapshotMemory())
+			st.SaveRetrieval(ctxState)
 			return st
 		}
 		st := NewCanvasState("", "")
@@ -537,10 +540,7 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 		}
 	}
 
-	// Pass 1: register every node and remember its upstream list so we can
-	// wire edges in a second pass (Compose disallows AddInput before the
-	// upstream exists). Skip macro cpns and their sub-graph members —
-	// they live in `macroNodes` and inside the sub-workflow respectively.
+	// Pass 1: register every outer node before wiring its inputs.
 	//
 	// Component-routing rules per cpn (centralised in buildNodeBody):
 	//
@@ -551,20 +551,10 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 	//   3. no factory registered → placeholder body (canvas-only test
 	//      fallback; production wiring always registers a factory via
 	//      component.init()).
-	type pendingEdge struct {
-		cpn string
-		up  string
-	}
-	pending := make([]pendingEdge, 0, 4*len(c.Components))
 	nodes := make(map[string]*compose.WorkflowNode, len(c.Components))
 	for cpnID := range c.Components {
-		// Macro cpns are already registered in the pre-pass. We
-		// still need to record their upstream edges so Pass 2 can wire
-		// `upstream -> macro`.
-		if _, isMacro := macroNodes[cpnID]; isMacro {
-			for _, up := range c.Components[cpnID].Upstream {
-				pending = append(pending, pendingEdge{cpn: cpnID, up: up})
-			}
+		if node, isMacro := macroNodes[cpnID]; isMacro {
+			nodes[cpnID] = node
 			continue
 		}
 		if macroMembers[cpnID] {
@@ -633,136 +623,27 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 			compose.WithNodeName(cpnID),
 		)
 		nodes[cpnID] = node
-		for _, up := range c.Components[cpnID].Upstream {
-			pending = append(pending, pendingEdge{cpn: cpnID, up: up})
-		}
 	}
 
-	// Pass 2: wire edges. Skip self-edges and edges to unknown upstreams —
-	// those would be a DSL bug; BuildWorkflow returns an error so the
-	// orchestrator can surface a clear failure (better than a silent
-	// non-trigger).
-	//
-	// Multi-upstream handling: eino's Workflow only allows ONE actual data
-	// input per node (subsequent AddInput without FieldMapping triggers
-	// "entire output has already been mapped"). For diamond / merge
-	// topologies, the first upstream carries data; the rest register as
-	// exec-only dependencies via AddDependency so the node waits for
-	// them but doesn't try to consume a second data source. Component
-	// bodies that need to merge multi-source inputs switch to explicit
-	// FieldMapping via the StatePreHandler (see scheduler.go's
-	// statePre implementation).
-	//
-	// An upstream may be a regular node OR a Loop node (registered in
-	// the pre-pass). Both are valid edge sources. Symmetrically, the
-	// downstream may itself be a Loop node — in that case we resolve
-	// the *compose.WorkflowNode via loopNodes rather than nodes.
-	resolveNode := func(id string) *compose.WorkflowNode {
-		if n, ok := nodes[id]; ok {
-			return n
-		}
-		if n, ok := macroNodes[id]; ok {
-			return n
-		}
-		return nil
-	}
-	wired := make(map[pendingEdge]struct{}, len(pending))
-	first := make(map[string]bool, len(c.Components))
-	wireOne := func(e pendingEdge) error {
-		if _, ok := wired[e]; ok {
-			return nil
-		}
-		wired[e] = struct{}{}
-		if e.cpn == e.up {
-			return fmt.Errorf("agent: self-edge on %q", e.cpn)
-		}
-		if resolveNode(e.up) == nil {
-			return fmt.Errorf("agent: component %q has unknown upstream %q", e.cpn, e.up)
-		}
-		cpnNode := resolveNode(e.cpn)
-		if cpnNode == nil {
-			return fmt.Errorf("agent: pending edge references unknown cpn %q", e.cpn)
-		}
-		if messageEdgeIsOrderingOnly(c, e.up) {
-			// This edge leaves a Message. Wait for it, but do not copy
-			// its output. Edges into a Message are wired above and still
-			// copy the previous node's output, including the final message.
-			// When nothing else supplies data, read the workflow input
-			// without a direct edge from START, so an unselected branch
-			// does not run this node.
-			cpnNode.AddDependency(e.up)
-			if !first[e.cpn] {
-				cpnNode.AddInputWithOptions(compose.START, nil, compose.WithNoDirectDependency())
-				first[e.cpn] = true
-			}
-			return nil
-		}
-		if !first[e.cpn] {
-			cpnNode.AddInput(e.up)
-			first[e.cpn] = true
-		} else {
-			cpnNode.AddDependency(e.up)
-		}
-		return nil
-	}
-	var messageEdges []pendingEdge
-	for _, e := range pending {
-		if messageEdgeIsOrderingOnly(c, e.up) {
-			messageEdges = append(messageEdges, e)
-			continue
-		}
-		if err := wireOne(e); err != nil {
-			return nil, err
-		}
-	}
-	for _, e := range messageEdges {
-		if err := wireOne(e); err != nil {
-			return nil, err
-		}
+	// Pass 2: register the conditional execution paths before wiring inputs.
+	branchTargets := wireMultiBranches(wf, c, macroMembers)
+	if err := wireCanvasInputs(c, nodes, branchTargets); err != nil {
+		return nil, err
 	}
 
-	// Pass 2.5: install MultiBranch edges for runtime-control parents.
-	// Switch / Categorize produce a `_next` output identifying which
-	// downstream child should run at runtime. Without this pass every
-	// declared child fires unconditionally (Pass 2 wired AddInput from
-	// parent to every child); the branch adds a control-only gate so
-	// only the chosen child is executed. The AddInput edges stay in
-	// place — they carry the data path; the branch carries the control
-	// path. See multibranch.go for the full rationale.
-	wireMultiBranches(wf, c, macroMembers)
-
-	// Pass 3: wire start nodes (no upstream) from compose.START, and wire
-	// terminal nodes (no downstream) to compose.END. eino
-	// tracks start/end membership by these explicit wirings — without
-	// them, Compile() returns "start node not set" / "end node not set".
-	//
-	// Multiple terminals use distinct field mappings into a gather node.
-	// Branch pruning lets it collect only the leaves selected in this run.
-	//
-	// A "start" node with no upstream gets an empty input from START so
-	// eino registers it as a workflow entry point. FieldMapping is nil
-	// because the placeholder lambdas just echo whatever they receive.
-	//
-	// Loop nodes are wired here too: a Loop is START if it has no
-	// upstream; it is END if it has no downstream in the outer graph
-	// (a downstream that's also a sub-graph member doesn't count — that
-	// node is part of the loop's body, not the outer graph's edge).
+	// Pass 3: restrict disconnected roots to explicit entries and gather
+	// terminal outputs. A macro's own body is not an outer successor.
 	terminals := make([]string, 0, len(c.Components))
 	roots := make(map[string]bool)
 	entries := make(map[string]bool)
 	for cpnID, comp := range c.Components {
-		if !macroMembers[cpnID] && len(comp.Upstream) == 0 && !first[cpnID] {
+		if !macroMembers[cpnID] && len(comp.Upstream) == 0 {
 			roots[cpnID] = true
 			if strings.EqualFold(comp.Obj.ComponentName, "Begin") || strings.EqualFold(comp.Obj.ComponentName, "File") {
 				entries[cpnID] = true
 			}
 		}
-		if node, isMacro := macroNodes[cpnID]; isMacro {
-			// Macro parents with no upstream are START nodes. Parents
-			// with upstream had their AddInput wired in Pass 2 already.
-			if len(comp.Upstream) == 0 && !first[cpnID] {
-				node.AddInput(compose.START)
-			}
+		if _, isMacro := macroNodes[cpnID]; isMacro {
 			hasOuterDownstream := false
 			for _, down := range comp.Downstream {
 				if macroMembers[down] {
@@ -778,9 +659,6 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 		}
 		if macroMembers[cpnID] {
 			continue
-		}
-		if len(comp.Upstream) == 0 {
-			nodes[cpnID].AddInput(compose.START)
 		}
 		if len(comp.Downstream) == 0 {
 			terminals = append(terminals, cpnID)
@@ -800,6 +678,50 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 	}
 
 	return wf, nil
+}
+
+func wireCanvasInputs(c *Canvas, nodes map[string]*compose.WorkflowNode, routes map[string]map[string]bool) error {
+	for id, node := range nodes {
+		upstreams := c.Components[id].Upstream
+		// Multiple output handles can refer to the same upstream. Eino
+		// needs only one edge, in the order declared by the canvas.
+		seen := make(map[string]bool, len(upstreams))
+		sources := make([]string, 0, len(upstreams))
+		for _, up := range upstreams {
+			if up == id {
+				return fmt.Errorf("agent: self-edge on %q", id)
+			}
+			if nodes[up] == nil {
+				return fmt.Errorf("agent: component %q has unknown upstream %q", id, up)
+			}
+			if !seen[up] {
+				sources = append(sources, up)
+				seen[up] = true
+			}
+		}
+		wireNodeInputs(c, node, id, sources, routes, compose.START)
+	}
+	return nil
+}
+
+// Eino accepts one whole input. Take the first data-producing predecessor
+// and wait for the others only when a branch does not already order them.
+func wireNodeInputs(c *Canvas, node *compose.WorkflowNode, id string, sources []string, routes map[string]map[string]bool, entry string) {
+	hasInput := false
+	for _, up := range sources {
+		branched := routes[up][id]
+		if !hasInput && !messageEdgeIsOrderingOnly(c, up) {
+			addWorkflowInput(node, up, branched)
+			hasInput = true
+		} else if !branched {
+			node.AddDependency(up)
+		}
+	}
+	if !hasInput {
+		// With only Message predecessors, read the entry's data without
+		// making this node run when its branch was not selected.
+		addWorkflowInput(node, entry, len(sources) > 0)
+	}
 }
 
 // messageEdgeIsOrderingOnly reports that an edge leaving a Message only

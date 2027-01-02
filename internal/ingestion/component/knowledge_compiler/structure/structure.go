@@ -32,38 +32,6 @@ import (
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
 )
 
-// batchSubmitter fans out the MAP-stage extraction jobs on the process-wide
-// knowledge-compilation pool. It is injected by the knowledge_compiler wiring
-// (component.go) so every stage shares one vCPU-sized concurrency bound; when
-// nil the batches run sequentially (the historic default).
-var batchSubmitter func(ctx context.Context, jobs []func() error) error
-
-// SetBatchSubmitter installs the shared-pool fan-out used by Run's MAP stage.
-// Pass nil to revert to serial execution.
-func SetBatchSubmitter(submit func(ctx context.Context, jobs []func() error) error) {
-	batchSubmitter = submit
-}
-
-// runBatches executes the MAP-stage jobs. When a shared-pool submitter is
-// wired in, the jobs run concurrently under the single process-wide, vCPU-sized
-// compiler-pool concurrency bound; otherwise they run sequentially. On any
-// error the first non-nil error is returned after all jobs settle — the global
-// pool is never StopWait'd, so an error here does not disrupt other stages.
-func runBatches(ctx context.Context, jobs []func() error) error {
-	if len(jobs) == 0 {
-		return nil
-	}
-	if batchSubmitter != nil {
-		return batchSubmitter(ctx, jobs)
-	}
-	for _, j := range jobs {
-		if err := j(); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // reportEvidenceSamples emits the sampled rejections of one stage as its own
 // message. It stays separate from the summary line so the counts remain one
 // short line and a document with no rejections pays nothing.
@@ -112,11 +80,9 @@ func structureBatchCap() int {
 //  1. MAP — per-batch two-stage (node → edge) extraction, parallel across
 //     batches, results kept in batch order (mirrors _run_chunked_pipeline).
 //  2. DEDUP — sequential LLM-judged merge in batch order, grouped by
-//     relation endpoints, then a relation-rewrite pass for entity aliases
-//     (mirrors _struct_local_dedup).
+//     normalized relation triple, then a relation-rewrite pass for entity
+//     aliases (mirrors _struct_local_dedup).
 //  3. KIND POST-PROCESSING — chain validation and kind-specific cleanup.
-//  4. GRAPH — one compact {"entities","relations"} summary row (mirrors
-//     _struct_rebuild_graph_json).
 //
 // It never writes ES; the downstream writer persists the returned products.
 func Run(ctx context.Context, deps common.Deps, param common.Param, inputs common.Inputs) (common.Outputs, error) {
@@ -146,6 +112,9 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 		// A caller that wants one chunk per extraction call says so here; the
 		// env override below stays the global knob for the other variants.
 		ChunksPerBatch: param.ChunksPerBatch,
+	}
+	if temperature, ok := common.Get(common.GetMap(parserConfig, "options"), "temperature").(float64); ok {
+		cfg.Temperature = &temperature
 	}
 
 	nodePrompt, edgePromptTmpl := HypergraphPrompts(parserConfig, param.Language)
@@ -300,7 +269,7 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 	// The extraction batches are LLM-bounded, not CPU-bounded: run them on the
 	// shared global compiler pool (vCPU-sized) when a submitter is wired in,
 	// otherwise fall back to serial execution (historic default).
-	if err := runBatches(ctx, jobs); err != nil {
+	if err := common.RunBatches(ctx, deps.BatchSubmitter, jobs); err != nil {
 		return common.Outputs{}, err
 	}
 	// One line per document, whatever the batch count: this is the message that

@@ -48,12 +48,11 @@ func runReplayText(t *testing.T, name string) string {
 	if isEnglish {
 		engine.ClearChars()
 	}
-	RegisterReplayTableBuilder()
 	cfg := pdf.DefaultParserConfig()
 	cfg.SortByTop = true
 	analyzer := NewPythonIntermediateDocAnalyzer(name, filepath.Join(base, "dla"), filepath.Join(base, "tsr_raw"), filepath.Join(base, "ocr"), engine.PageDims())
 	p := NewParser(cfg)
-	result, err := p.ParseRaw(t.Context(), engine, analyzer)
+	result, err := p.ParseRawViaPageClient(t.Context(), engine, analyzer)
 	if err != nil {
 		t.Fatal(err)
 	}

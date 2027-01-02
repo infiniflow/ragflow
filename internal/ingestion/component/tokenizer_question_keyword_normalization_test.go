@@ -25,6 +25,7 @@ import (
 
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/ingestion/task/indexdoc"
+	"ragflow/internal/ingestion/testutil"
 	"ragflow/internal/tokenizer"
 )
 
@@ -153,7 +154,7 @@ func TestTokenizerQuestionKeywordNormalizationBeforeIndexing(t *testing.T) {
 						t.Errorf("embedding inputs = %q, want [%q]", encoder.callInputs, tc.input)
 					}
 
-					docs := indexdoc.NormalizeChunks(out)
+					docs := testutil.NormalizeChunks(t, out)
 					if len(docs) != 1 {
 						t.Fatalf("index input has %d chunks, want 1", len(docs))
 					}

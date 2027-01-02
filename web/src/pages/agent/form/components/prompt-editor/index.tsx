@@ -72,7 +72,12 @@ const Nodes: Array<Klass<LexicalNode>> = [
 
 type EditableAttributes = Pick<
   React.ComponentProps<typeof ContentEditable>,
-  'id' | 'aria-label' | 'aria-labelledby' | 'aria-describedby' | 'aria-invalid'
+  | 'id'
+  | 'aria-label'
+  | 'aria-labelledby'
+  | 'aria-describedby'
+  | 'aria-invalid'
+  | 'aria-required'
 >;
 
 type PromptContentProps = {

@@ -42,6 +42,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cloudwego/eino/callbacks"
 	"github.com/cloudwego/eino/components/model"
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/compose"
@@ -98,6 +99,7 @@ type AgentParam struct {
 	MaxTokens                *int
 	TopP                     *float64
 	Temperature              *float64
+	RepetitionPenalty        *float64                  // sent only while RepetitionPenaltyEnabled is set
 	Tools                    []string                  // Agent-visible tool names resolved into Eino BaseTool instances
 	ToolParams               map[string]map[string]any // node-level tool constructor params keyed by tool name
 	SubAgents                []SubAgentTool
@@ -122,12 +124,13 @@ type AgentParam struct {
 	APIKey  string
 	BaseURL string
 
-	// MaxTokensDisabled, TopPDisabled and TemperatureDisabled record a DSL
+	// The *Disabled fields below record a DSL
 	// *Enabled switch set to false, so runtime inputs that carry the value
 	// without its switch do not bring it back (see gateSampler).
-	MaxTokensDisabled   bool
-	TopPDisabled        bool
-	TemperatureDisabled bool
+	MaxTokensDisabled        bool
+	TopPDisabled             bool
+	TemperatureDisabled      bool
+	RepetitionPenaltyEnabled bool
 
 	// OutputStructure is the expected top-level JSON key set for the
 	// Agent's structured output. Canvas DSL stores the JSON Schema under
@@ -805,18 +808,7 @@ func addToolCallMemory(ctx context.Context, db *gorm.DB, p AgentParam, msg *sche
 	system := "You are a memory summarizer. Given a list of tool calls the assistant just made, output ONE short sentence (max 30 words) describing what the assistant did, suitable for a future-turn conversation history. Output ONLY the sentence, no preamble, no quotes."
 	user := "Tool calls: " + callsDesc.String()
 	inv := getDefaultChatInvoker()
-	resp, _, err := invokeChatWithGroupFailover(ctx, db, p.auxiliaryChatFailover(), inv, ChatInvokeRequest{
-		Driver:    p.Driver,
-		ModelName: p.ModelID,
-		APIKey:    p.APIKey,
-		BaseURL:   p.BaseURL,
-		ModelID:   p.memberModelID,
-		Messages: []schema.Message{
-			{Role: schema.System, Content: system},
-			{Role: schema.User, Content: user},
-		},
-		TopP: p.TopP,
-	}, failoverCanRetry)
+	resp, _, err := invokeChatWithGroupFailover(ctx, db, p.auxiliaryChatFailover(), inv, p.auxiliaryChatRequest(system, user), failoverCanRetry)
 	if err != nil {
 		return "", err
 	}
@@ -860,18 +852,7 @@ func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, cont
 	}
 	systemPrompt, ids := prompts.CitationPlusPrompt(chunks)
 	inv := getDefaultChatInvoker()
-	req := ChatInvokeRequest{
-		Driver:    p.Driver,
-		ModelName: p.ModelID,
-		APIKey:    p.APIKey,
-		BaseURL:   p.BaseURL,
-		ModelID:   p.memberModelID,
-		Messages: []schema.Message{
-			{Role: schema.System, Content: systemPrompt},
-			{Role: schema.User, Content: content},
-		},
-		TopP: p.TopP,
-	}
+	req := p.auxiliaryChatRequest(systemPrompt, content)
 	var resp *ChatInvokeResponse
 	var err error
 	emittedVisible := false
@@ -1107,18 +1088,7 @@ func optimizeMultiTurnQuestion(ctx context.Context, db *gorm.DB, p AgentParam, h
 	system := "You are a question rephraser. Given conversation history and the user's latest input, rewrite the latest input as a self-contained question that does not require the history to understand. Output ONLY the rephrased question, no preamble, no quotes."
 	user := "Conversation history:\n" + histBuf.String() + "\n\nUser's latest input:\n" + p.UserPrompt
 	inv := getDefaultChatInvoker()
-	resp, _, err := invokeChatWithGroupFailover(ctx, db, p.auxiliaryChatFailover(), inv, ChatInvokeRequest{
-		Driver:    p.Driver,
-		ModelName: p.ModelID,
-		APIKey:    p.APIKey,
-		BaseURL:   p.BaseURL,
-		ModelID:   p.memberModelID,
-		Messages: []schema.Message{
-			{Role: schema.System, Content: system},
-			{Role: schema.User, Content: user},
-		},
-		TopP: p.TopP,
-	}, failoverCanRetry)
+	resp, _, err := invokeChatWithGroupFailover(ctx, db, p.auxiliaryChatFailover(), inv, p.auxiliaryChatRequest(system, user), failoverCanRetry)
 	if err != nil {
 		return "", err
 	}
@@ -1218,6 +1188,9 @@ func (t *subAgentTool) InvokableRun(ctx context.Context, argsJSON string, _ ...e
 
 	ctx = context.WithValue(ctx, subAgentDepthKey{}, depth+1)
 	ctx = runtime.WithoutAgentMessageEmission(ctx)
+	// Inherited ReAct callbacks can route the child's tool results to the
+	// parent's MessageFuture instead of the child's own stream.
+	ctx = callbacks.InitCallbacks(ctx, nil)
 
 	inputs := map[string]any{}
 	if strings.TrimSpace(argsJSON) != "" {
@@ -1229,6 +1202,11 @@ func (t *subAgentTool) InvokableRun(ctx context.Context, argsJSON string, _ ...e
 	out, err := NewAgentComponent(t.spec.Param).Invoke(ctx, dao.DB, inputs)
 	if err != nil {
 		return "", fmt.Errorf("sub-agent tool %q: %w", normalizeAgentToolName(t.spec.Name), err)
+	}
+	// The tool returns plain text. Forward the child's files separately so
+	// the parent can still show them even if its answer omits the links.
+	if artifacts, ok := out["artifacts"].([]artifactEntry); ok {
+		recordArtifacts(ctx, artifacts)
 	}
 	if content, ok := out["content"].(string); ok {
 		return content, nil
@@ -1677,8 +1655,10 @@ func buildAgentChatModel(ctx context.Context, p AgentParam) (*models.EinoChatMod
 		MaxTokens:   p.MaxTokens,
 		Temperature: p.Temperature,
 		Thinking:    new(p.Thinking == "enabled"),
+
+		RepetitionPenalty: activeRepetitionPenalty(p.RepetitionPenalty, p.RepetitionPenaltyEnabled),
 	}
-	return models.NewEinoChatModel(cm, chatCfg), nil
+	return models.NewEinoChatModel(cm, chatCfg).WithDefaultCallTask(models.ModelCallTaskAgentWorkflow), nil
 }
 
 // artifactEntry is the shape of a single tool-returned artifact
@@ -1701,13 +1681,11 @@ type toolCallCollector struct {
 
 type artifactCollector struct {
 	future    react.MessageFuture
+	mu        sync.Mutex
 	artifacts []artifactEntry
 }
 
 func prepareArtifactCollector(ctx context.Context) context.Context {
-	if _, ok := ctx.Value(artifactCollectorKey{}).(*artifactCollector); ok {
-		return ctx
-	}
 	return context.WithValue(ctx, artifactCollectorKey{}, &artifactCollector{})
 }
 
@@ -1743,8 +1721,13 @@ func getArtifactCollector(ctx context.Context) react.MessageFuture {
 //	{ "_ARTIFACTS": [{ "name": "report.pdf", "url": "https://..." }, ...] }
 func collectArtifactsFromToolCalls(ctx context.Context, _ *schema.Message) []artifactEntry {
 	collector, _ := ctx.Value(artifactCollectorKey{}).(*artifactCollector)
-	if collector != nil && len(collector.artifacts) > 0 {
-		return append([]artifactEntry(nil), collector.artifacts...)
+	if collector != nil {
+		collector.mu.Lock()
+		artifacts := slices.Clone(collector.artifacts)
+		collector.mu.Unlock()
+		if len(artifacts) > 0 {
+			return artifacts
+		}
 	}
 	future := getArtifactCollector(ctx)
 	if future == nil {
@@ -1783,14 +1766,18 @@ func collectArtifactsFromToolCalls(ctx context.Context, _ *schema.Message) []art
 }
 
 func recordArtifactsFromToolMessage(ctx context.Context, msg *schema.Message) {
+	recordArtifacts(ctx, extractArtifactsFromToolMessage(msg))
+}
+
+func recordArtifacts(ctx context.Context, artifacts []artifactEntry) {
 	collector, ok := ctx.Value(artifactCollectorKey{}).(*artifactCollector)
-	if !ok {
+	if !ok || len(artifacts) == 0 {
 		return
 	}
-	for _, artifact := range extractArtifactsFromToolMessage(msg) {
-		if artifact.Name == "" || artifact.URL == "" {
-			continue
-		}
+	// Parallel child tools and the parent's stream can publish concurrently.
+	collector.mu.Lock()
+	defer collector.mu.Unlock()
+	for _, artifact := range artifacts {
 		seen := false
 		for _, existing := range collector.artifacts {
 			if existing.URL == artifact.URL {
@@ -2005,6 +1992,24 @@ func formatAgentRuntimePrompt(inputs map[string]any, userPrompt string) string {
 	return b.String()
 }
 
+// auxiliaryChatRequest builds the request for the Agent's side calls: tool-call
+// memory, citation grounding and multi-turn rephrasing.
+func (p AgentParam) auxiliaryChatRequest(system, user string) ChatInvokeRequest {
+	return ChatInvokeRequest{
+		Driver:    p.Driver,
+		ModelName: p.ModelID,
+		APIKey:    p.APIKey,
+		BaseURL:   p.BaseURL,
+		ModelID:   p.memberModelID,
+		Messages: []schema.Message{
+			{Role: schema.System, Content: system},
+			{Role: schema.User, Content: user},
+		},
+		TopP:              p.TopP,
+		RepetitionPenalty: activeRepetitionPenalty(p.RepetitionPenalty, p.RepetitionPenaltyEnabled),
+	}
+}
+
 // mergeAgentParam layers raw inputs over the receiver's default param set.
 //
 // v1 aliases accepted alongside the v2 names: "llm_id" → "model_id",
@@ -2050,6 +2055,7 @@ func mergeAgentParam(base AgentParam, inputs map[string]any) AgentParam {
 		p.Temperature = &f
 	}
 	gateSampler(inputs, "temperatureEnabled", &p.Temperature, &p.TemperatureDisabled)
+	mergeRepetitionPenalty(inputs, &p.RepetitionPenalty, &p.RepetitionPenaltyEnabled)
 	if v, ok := stringFrom(inputs, "thinking"); ok {
 		p.Thinking = v
 	}
@@ -2086,13 +2092,14 @@ func mergeAgentParam(base AgentParam, inputs map[string]any) AgentParam {
 	if v, ok := stringFrom(inputs, "visual_files_var"); ok {
 		p.VisualFilesVar = v
 	}
-	if tools, params, subAgents, ok := agentToolsFrom(inputs, "tools"); ok {
+	overrides, _ := nestedMapFrom(inputs, "tool_params")
+	if len(overrides) > 0 {
+		p.ToolParams = mergeToolParams(p.ToolParams, overrides)
+	}
+	if tools, params, subAgents, ok := agentToolsFrom(inputs, "tools", overrides); ok {
 		p.Tools = tools
 		p.SubAgents = subAgents
 		p.ToolParams = mergeToolParams(p.ToolParams, params)
-	}
-	if v, ok := nestedMapFrom(inputs, "tool_params"); ok {
-		p.ToolParams = mergeToolParams(p.ToolParams, v)
 	}
 	if v, ok := boolFrom(inputs, "optimize_multi_turn"); ok {
 		p.OptimizeMultiTurn = v
@@ -2306,43 +2313,174 @@ func jsonValueMatchesSchemaType(v any, typ string) bool {
 // []string; the canvas DSL shape stores tool component objects with
 // component_name and params. Child Agent objects are returned separately
 // because they are dynamic tools, not entries in the static tool registry.
-func agentToolsFrom(inputs map[string]any, name string) ([]string, map[string]map[string]any, []SubAgentTool, bool) {
-	v, ok := inputs[name]
-	if !ok {
-		return nil, nil, nil, false
-	}
-	switch x := v.(type) {
+func agentToolsFrom(inputs map[string]any, name string, overrides map[string]map[string]any) ([]string, map[string]map[string]any, []SubAgentTool, bool) {
+	switch items := inputs[name].(type) {
 	case []string:
-		return x, nil, nil, true
+		return items, nil, nil, true
 	case []any:
-		out := make([]string, 0, len(x))
-		params := make(map[string]map[string]any)
-		subAgents := make([]SubAgentTool, 0)
-		for _, item := range x {
-			switch tool := item.(type) {
-			case string:
-				if strings.TrimSpace(tool) == "" {
-					continue
-				}
-				out = append(out, tool)
-			case map[string]any:
-				if subAgent, ok := subAgentToolObject(tool); ok {
-					subAgents = append(subAgents, subAgent)
-					continue
-				}
-				toolName, toolParams, ok := agentToolObject(tool)
-				if !ok {
-					continue
-				}
-				out = append(out, toolName)
-				if len(toolParams) != 0 {
-					params[strings.ToLower(strings.TrimSpace(toolName))] = toolParams
-				}
+		tools := canvasTools{
+			names:      make([]string, 0, len(items)),
+			params:     make(map[string]map[string]any),
+			subAgents:  make([]SubAgentTool, 0),
+			reserved:   make(map[string]struct{}),
+			advertised: make(map[string]struct{}),
+		}
+		normalized := mergeToolParams(nil, overrides)
+		// A string entry owns its node-level settings even when an inline
+		// object with the same lookup key comes first.
+		objectOverrides := maps.Clone(normalized)
+		for _, item := range items {
+			if key, ok := item.(string); ok {
+				delete(objectOverrides, strings.ToLower(strings.TrimSpace(key)))
 			}
 		}
-		return out, params, subAgents, true
+		for _, item := range items {
+			switch tool := item.(type) {
+			case string:
+				tools.addString(tool, normalized)
+			case map[string]any:
+				tools.addObject(tool, objectOverrides)
+			}
+		}
+		tools.assignRetrievalAliases(normalized)
+		return tools.names, tools.params, tools.subAgents, true
+	default:
+		return nil, nil, nil, false
 	}
-	return nil, nil, nil, false
+}
+
+type retrievalAlias struct {
+	index  int
+	name   string
+	params map[string]any
+}
+
+type canvasTools struct {
+	names     []string
+	params    map[string]map[string]any
+	subAgents []SubAgentTool
+	// Lookup keys and model-facing names both block generated aliases.
+	// Only the latter determine whether two retrieval functions collide.
+	reserved   map[string]struct{}
+	advertised map[string]struct{}
+	duplicates []retrievalAlias
+}
+
+func (t *canvasTools) addString(name string, overrides map[string]map[string]any) {
+	key := strings.ToLower(strings.TrimSpace(name))
+	if key == "" {
+		return
+	}
+	component := name
+	params := cloneMap(overrides[key])
+	if params != nil {
+		if c, ok := stringFrom(params, "component_name"); ok && c != "" {
+			component = c
+		}
+		params["component_name"] = component
+	}
+	function, _ := stringFrom(params, "function_name")
+	t.add(name, key, component, function, params)
+}
+
+func (t *canvasTools) addObject(tool map[string]any, overrides map[string]map[string]any) {
+	if child, ok := subAgentToolObject(tool); ok {
+		t.reserved[strings.ToLower(child.Name)] = struct{}{}
+		t.subAgents = append(t.subAgents, child)
+		return
+	}
+	name, params, ok := agentToolObject(tool)
+	if !ok {
+		return
+	}
+	key := strings.ToLower(strings.TrimSpace(name))
+	component, _ := params["component_name"].(string)
+	function, _ := params["function_name"].(string)
+	if cfg := overrides[key]; cfg != nil && t.params[key] == nil {
+		if agenttool.RetrievalFunctionName(component, function) != "" {
+			applyRetrievalOverrides(params, cfg)
+			function, _ = stringFrom(params, "function_name")
+		} else {
+			// Non-retrieval tools replace the whole parameter map.
+			params = cfg
+		}
+	}
+	t.add(name, key, component, function, params)
+}
+
+func (t *canvasTools) add(name, key, component, function string, params map[string]any) {
+	t.names = append(t.names, name)
+	if visible := strings.ToLower(agenttool.RetrievalFunctionName(component, function)); visible != "" {
+		_, taken := t.advertised[visible]
+		if taken || t.params[key] != nil {
+			if params == nil {
+				params = map[string]any{"component_name": component}
+			}
+			t.duplicates = append(t.duplicates, retrievalAlias{len(t.names) - 1, visible, params})
+			return
+		}
+		t.advertised[visible] = struct{}{}
+		t.reserved[visible] = struct{}{}
+	}
+	t.reserved[key] = struct{}{}
+	if params != nil {
+		t.params[key] = params
+	}
+}
+
+// Resolve lookup keys first: a later override may explicitly claim an
+// earlier generated function name.
+func (t *canvasTools) assignRetrievalAliases(overrides map[string]map[string]any) {
+	if len(t.duplicates) == 0 {
+		return
+	}
+	for _, child := range t.subAgents {
+		t.advertised[strings.ToLower(child.Name)] = struct{}{}
+	}
+	for _, dup := range t.duplicates {
+		key := uniqueAgentToolName(dup.name, t.reserved)
+		t.reserved[key] = struct{}{}
+		t.names[dup.index] = key
+		t.params[key] = dup.params
+
+		cfg := overrides[key]
+		applyRetrievalOverrides(dup.params, cfg)
+		function, _ := stringFrom(cfg, "function_name")
+		visible := strings.ToLower(strings.TrimSpace(function))
+		if _, taken := t.advertised[visible]; visible == "" || taken {
+			delete(dup.params, "function_name")
+			continue
+		}
+		t.advertised[visible] = struct{}{}
+	}
+	t.assignRetrievalFunctionNames()
+}
+
+func (t *canvasTools) assignRetrievalFunctionNames() {
+	maps.Copy(t.reserved, t.advertised)
+	for _, dup := range t.duplicates {
+		if _, configured := dup.params["function_name"]; configured {
+			continue
+		}
+		name := t.names[dup.index]
+		if _, taken := t.advertised[name]; taken {
+			name = uniqueAgentToolName(dup.name, t.reserved)
+			t.reserved[name] = struct{}{}
+		}
+		dup.params["function_name"] = name
+	}
+}
+
+func applyRetrievalOverrides(params, overrides map[string]any) {
+	// Both fields select the same datasets. An inherited dataset_ids
+	// would otherwise take precedence over a new kb_ids in the factory.
+	_, datasets := overrides["dataset_ids"]
+	_, kb := overrides["kb_ids"]
+	if datasets || kb {
+		delete(params, "dataset_ids")
+		delete(params, "kb_ids")
+	}
+	maps.Copy(params, overrides)
 }
 
 func subAgentToolObject(item map[string]any) (SubAgentTool, bool) {

@@ -76,6 +76,7 @@ import (
 	"math"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"ragflow/internal/agent/runtime"
@@ -209,14 +210,7 @@ func selectLevelGroup(lines []string, rawLevels [][]string, allowInlineClauses b
 // is not prepended to descendant chunks.
 func matchRegexLevel(text string, group []string, allowInlineClauses bool) int {
 	stripped := trim(text)
-	if stripped == "" || notBullet(stripped) {
-		return 0
-	}
-	// A numbered body paragraph that is too long to be a heading stays body
-	// text. The exception is an inline Chinese clause when heading content is
-	// disabled, so long paragraphs are not repeated in every chunk.
-	// De Morgan form avoids staticcheck QF1001.
-	if headingTooLong(stripped) && (!allowInlineClauses || !inlineChineseClause.MatchString(stripped)) {
+	if stripped == "" || notHeadingCandidate(stripped, allowInlineClauses) {
 		return 0
 	}
 	for lvl, pattern := range group {
@@ -254,15 +248,88 @@ func notBullet(s string) bool {
 }
 
 // notHeadingCandidate reports whether a line matched by a level pattern must
-// still not be promoted to a heading.
-func notHeadingCandidate(s string) bool {
-	return notBullet(s) || headingTooLong(s)
+// still not be promoted to a heading. When allowInlineClauses is true, an
+// inline Chinese clause stays a heading candidate because its body is inline
+// and heading content is not prepended to descendant chunks.
+func notHeadingCandidate(s string, allowInlineClauses bool) bool {
+	if notBullet(s) {
+		return true
+	}
+	if allowInlineClauses && inlineChineseClause.MatchString(s) {
+		return false
+	}
+	return headingTooLong(s) || hasBodySentencePunct(s)
+}
+
+// isLongMixedHanLine reports whether s contains Han characters and at least 32
+// non-whitespace runes. Mixed CJK/ASCII prose often contains spaces around
+// acronyms or numbers, which bypasses the space-free rune guard while still
+// having far fewer than 12 whitespace-delimited fields.
+func isLongMixedHanLine(s string) bool {
+	hasHan := false
+	nonSpace := 0
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			continue
+		}
+		nonSpace++
+		if unicode.Is(unicode.Han, r) {
+			hasHan = true
+		}
+	}
+	return hasHan && nonSpace >= 32
+}
+
+// hasBodySentencePunct reports whether a regex-matched candidate reads as a
+// declarative or multi-sentence body line rather than a heading. Chinese and
+// ASCII periods/semicolons mark prose sentences (after stripping leading
+// numbering markers so multi-level prefixes like "1.1 " or "1.2.3. " stay
+// headings); question and exclamation marks are allowed at the end of a short
+// heading and rejected when further sentence text follows them.
+func hasBodySentencePunct(s string) bool {
+	if strings.HasPrefix(s, "#") || notTitleException.MatchString(s) {
+		return false
+	}
+	rest := strings.TrimSpace(numberedMarkerRe.ReplaceAllString(s, ""))
+	if strings.ContainsAny(rest, "。；;") || hasSentencePeriod(rest) {
+		return true
+	}
+	return hasTextAfterExclaimOrQuestion(rest)
+}
+
+func hasSentencePeriod(rest string) bool {
+	for i := 0; i < len(rest); i++ {
+		if rest[i] != '.' {
+			continue
+		}
+		if i+1 == len(rest) || rest[i+1] == ' ' || rest[i+1] == '\t' {
+			return true
+		}
+	}
+	return false
+}
+
+func hasTextAfterExclaimOrQuestion(rest string) bool {
+	seenTermPunct := false
+	for _, r := range rest {
+		if !seenTermPunct {
+			if r == '！' || r == '？' || r == '!' || r == '?' {
+				seenTermPunct = true
+			}
+			continue
+		}
+		if !unicode.IsSpace(r) && !strings.ContainsRune(`!?！？"'”’）)]】》」』`, r) {
+			return true
+		}
+	}
+	return false
 }
 
 // numberedMarkerRe matches a numbering prefix followed by whitespace: "(1) ",
-// "（一）", "1. ", "一、", "第三章 ". The whitespace after such a marker is
-// structural, not word separation, so headingTooLong must look past it.
-var numberedMarkerRe = regexp.MustCompile(`^(?:[\(（][0-9零一二三四五六七八九十百]{1,3}[\)）]|[0-9]{1,3}[\.、．\)）]|[零一二三四五六七八九十百]{1,4}[、.．]|第[零一二三四五六七八九十百0-9]+[章节])[ \t\x{3000}]+`)
+// "（一）", "1. ", "1.1 ", "1.2.3. ", "一、", "第三章 ". The whitespace after such
+// a marker is structural, not word separation, so headingTooLong and
+// hasBodySentencePunct must look past it.
+var numberedMarkerRe = regexp.MustCompile(`^(?:[\(（][0-9零一二三四五六七八九十百]{1,3}[\)）]|[0-9]{1,3}(?:\.[0-9]{1,3})+[\.、．\)）]?|[0-9]{1,3}[\.、．\)）]|[零一二三四五六七八九十百]{1,4}[、.．]|第[零一二三四五六七八九十百0-9]+[章节])[ \t\x{3000}]+`)
 
 // headingTooLong reports whether a line is too long to be a heading. A numbered
 // body paragraph that happens to start like a heading — "(1)社区口腔健康教育：
@@ -284,9 +351,14 @@ func headingTooLong(s string) bool {
 	}
 	// The marker delimiter is often the only space on a numbered CJK paragraph,
 	// which hid it from the rune cap above. Measure the text after the marker;
-	// a multi-word heading keeps its spaces and stays a heading.
+	// a pure multi-word Latin heading keeps its spaces and stays a heading,
+	// while a long mixed CJK/ASCII paragraph with spaces around acronyms is
+	// still rejected.
 	rest := numberedMarkerRe.ReplaceAllString(s, "")
-	return !strings.Contains(rest, " ") && !strings.Contains(rest, "\u3000") && utf8.RuneCountInString(rest) >= 32
+	if !strings.Contains(rest, " ") && !strings.Contains(rest, "\u3000") && utf8.RuneCountInString(rest) >= 32 {
+		return true
+	}
+	return isLongMixedHanLine(rest)
 }
 
 // notTitlePatterns holds the matchers that decide whether a line is body
@@ -430,7 +502,7 @@ func resolveTitleLevels(records []lineRecord, p *titleChunkerParam) []int {
 				trimmed := strings.TrimSpace(rec.text)
 				matched := false
 				for j, pat := range bulletPatterns[bull] {
-					if pat.MatchString(trimmed) && !notHeadingCandidate(trimmed) {
+					if pat.MatchString(trimmed) && !notHeadingCandidate(trimmed, allowInlineClauses) {
 						out[i] = j + 1
 						matched = true
 						break
@@ -667,7 +739,7 @@ type lineRecord struct {
 	imgID         *string
 	image         string
 	mediaRef      *entity.MediaRef
-	extra         map[string]json.RawMessage
+	fields        map[string]any
 	layout        string
 	pdfPositions  json.RawMessage
 	positions     json.RawMessage

@@ -15,16 +15,16 @@
  */
 
 import { MessageType } from '@/constants/chat';
-import {
-  act,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { ChatMessageRow } from '../../chat/chat-box/chat-message-row';
 import { useChatStreamStore } from '../store';
 import { ChatTurnView } from '../turn-view';
 import { ChatWorkingBar } from '../working-bar';
+
+jest.mock('@/components/message-item', () => ({
+  __esModule: true,
+  default: ({ processView }: { processView: React.ReactNode }) => processView,
+}));
 
 jest.mock('@/components/markdown-content', () => ({
   __esModule: true,
@@ -52,6 +52,13 @@ jest.mock('react-i18next', () => ({
 }));
 
 const EmptyRef = { chunks: [], doc_aggs: [], total: 0 };
+const TurnProps = {
+  chatId: 'c1',
+  sessionId: 's1',
+  userId: 'u1',
+  reference: EmptyRef,
+  canSend: true,
+};
 
 function makeTurnMessage(overrides: Record<string, unknown> = {}) {
   return {
@@ -92,50 +99,68 @@ describe('ChatTurnView auto-collapse', () => {
     useChatStreamStore.getState().ensureSession('s1', 'c1');
   });
 
-  it('auto-opens while thinking/calling tools and auto-collapses when answer starts streaming', () => {
+  it('stays open while streaming an answer and collapses when the turn finishes', () => {
     const { rerender } = render(
-      <ChatTurnView
-        item={makeTurnMessage()}
-        chatId="c1"
-        sessionId="s1"
-        userId="u1"
-        reference={EmptyRef}
-        canSend
-      />,
+      <ChatTurnView item={makeTurnMessage()} {...TurnProps} live />,
     );
 
     const activity = screen.getByTestId('chat-turn-activity');
     const toggleBtn = activity.querySelector('button[aria-expanded]');
     expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
 
-    // Answer text begins arriving while turn is still running -> auto-collapses.
     rerender(
       <ChatTurnView
         item={makeTurnMessage({ content: 'No LB99 record found.' })}
-        chatId="c1"
-        sessionId="s1"
-        userId="u1"
-        reference={EmptyRef}
-        canSend
+        {...TurnProps}
+        live
       />,
     );
-    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
 
-    // Turn finishes -> remains collapsed.
     rerender(
       <ChatTurnView
         item={makeTurnMessage({
           content: 'No LB99 record found.',
           phase: 'completed',
         })}
-        chatId="c1"
-        sessionId="s1"
-        userId="u1"
-        reference={EmptyRef}
-        canSend
+        {...TurnProps}
+        live={false}
       />,
     );
     expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('follows the active stream or recovery poll even if the last phase is stale', () => {
+    const row = {
+      ...TurnProps,
+      message: makeTurnMessage(),
+      index: 1,
+      isLast: true,
+      showProcessView: true,
+      showLikeButton: false,
+      highlighted: false,
+    };
+    const { rerender } = render(
+      <ChatMessageRow {...row} isLiveAnswer sendLoading />,
+    );
+    const toggle = screen
+      .getByTestId('chat-turn-activity')
+      .querySelector('button');
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+
+    const disconnected = { ...row, isLiveAnswer: false, sendLoading: false };
+    rerender(<ChatMessageRow {...disconnected} />);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    rerender(<ChatMessageRow {...disconnected} isRestoringTurn />);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    rerender(
+      <ChatMessageRow
+        {...disconnected}
+        isRestoringTurn
+        message={makeTurnMessage({ phase: 'completed' })}
+      />,
+    );
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('follows live reasoning preview growth while smoothing rendered text', async () => {
@@ -156,11 +181,8 @@ describe('ChatTurnView auto-collapse', () => {
             ],
           },
         })}
-        chatId="c1"
-        sessionId="s1"
-        userId="u1"
-        reference={EmptyRef}
-        canSend
+        {...TurnProps}
+        live
       />,
     );
 
@@ -169,6 +191,14 @@ describe('ChatTurnView auto-collapse', () => {
       .querySelector('.max-h-28');
     expect(preview).toBeInstanceOf(HTMLDivElement);
     if (!(preview instanceof HTMLDivElement)) return;
+
+    const toggle = screen
+      .getByTestId('process-step-r1')
+      .querySelector('button')!;
+    fireEvent.click(toggle);
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(preview).toHaveClass('max-h-28', 'overflow-y-auto');
 
     let scrollHeight = 100;
     let scrollTop = 0;
@@ -202,11 +232,8 @@ describe('ChatTurnView auto-collapse', () => {
             ],
           },
         })}
-        chatId="c1"
-        sessionId="s1"
-        userId="u1"
-        reference={EmptyRef}
-        canSend
+        {...TurnProps}
+        live
       />,
     );
 
@@ -220,23 +247,22 @@ describe('ChatTurnView auto-collapse', () => {
           content: 'Streaming answer',
           phase: 'running',
         })}
-        chatId="c1"
-        sessionId="s1"
-        userId="u1"
-        reference={EmptyRef}
-        canSend
+        {...TurnProps}
+        live
       />,
     );
 
     const toggleBtn = screen
       .getByTestId('chat-turn-activity')
       .querySelector('button[aria-expanded]') as HTMLButtonElement;
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(toggleBtn);
     expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
 
-    // User manually opens it.
-    act(() => {
-      fireEvent.click(toggleBtn);
-    });
+    rerender(<ChatTurnView item={makeTurnMessage()} {...TurnProps} live />);
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+
+    fireEvent.click(toggleBtn);
     expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
 
     // Turn completes -> stays open because user explicitly expanded it.
@@ -246,11 +272,8 @@ describe('ChatTurnView auto-collapse', () => {
           content: 'Final answer',
           phase: 'completed',
         })}
-        chatId="c1"
-        sessionId="s1"
-        userId="u1"
-        reference={EmptyRef}
-        canSend
+        {...TurnProps}
+        live={false}
       />,
     );
     expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
@@ -280,11 +303,8 @@ describe('ChatTurnView auto-collapse', () => {
             ],
           },
         })}
-        chatId="c1"
-        sessionId="s1"
-        userId="u1"
-        reference={EmptyRef}
-        canSend
+        {...TurnProps}
+        live
       />,
     );
 
@@ -318,16 +338,19 @@ describe('ChatTurnView auto-collapse', () => {
             ],
           },
         })}
-        chatId="c1"
-        sessionId="s1"
-        userId="u1"
-        reference={EmptyRef}
-        canSend
+        {...TurnProps}
+        live
       />,
     );
 
     expect(stepToggle('r1')).toHaveAttribute('aria-expanded', 'false');
     expect(stepToggle('t1')).toHaveAttribute('aria-expanded', 'true');
+
+    const preview = screen.getByText('Analyzing table structure').parentElement;
+    expect(preview).toHaveClass('max-h-28', 'overflow-y-auto');
+    fireEvent.click(stepToggle('r1'));
+    expect(preview).not.toHaveClass('max-h-28');
+    fireEvent.click(stepToggle('r1'));
 
     // 3. Tool call B arrives -> Tool A auto-collapses, Tool B auto-expands.
     rerender(
@@ -367,11 +390,8 @@ describe('ChatTurnView auto-collapse', () => {
             ],
           },
         })}
-        chatId="c1"
-        sessionId="s1"
-        userId="u1"
-        reference={EmptyRef}
-        canSend
+        {...TurnProps}
+        live
       />,
     );
 
@@ -380,7 +400,7 @@ describe('ChatTurnView auto-collapse', () => {
     expect(stepToggle('t2')).toHaveAttribute('aria-expanded', 'true');
   });
 
-  it('re-expands for follow-up tool rounds after an interleaved intermediate answer block', () => {
+  it('expands only the latest tool step after an intermediate answer', () => {
     const item = makeTurnMessage({
       content: '',
       turn_view: {
@@ -414,16 +434,7 @@ describe('ChatTurnView auto-collapse', () => {
       },
     });
 
-    render(
-      <ChatTurnView
-        item={item}
-        chatId="chat-1"
-        sessionId="session-1"
-        userId="user-1"
-        reference={{ chunks: [], doc_aggs: [], total: 0 }}
-        canSend
-      />,
-    );
+    render(<ChatTurnView item={item} {...TurnProps} live />);
 
     const turnToggle = screen
       .getByTestId('chat-turn-activity')
@@ -436,7 +447,7 @@ describe('ChatTurnView auto-collapse', () => {
     expect(stepToggle('t2')).toHaveAttribute('aria-expanded', 'true');
   });
 
-  it('transitions from live content back to expanded process when a follow-up tool archives an intermediate answer', () => {
+  it('stays open when a follow-up tool archives an intermediate answer', () => {
     const { rerender } = render(
       <ChatTurnView
         item={makeTurnMessage({
@@ -456,17 +467,14 @@ describe('ChatTurnView auto-collapse', () => {
             ],
           },
         })}
-        chatId="chat-1"
-        sessionId="session-1"
-        userId="user-1"
-        reference={{ chunks: [], doc_aggs: [], total: 0 }}
-        canSend
+        {...TurnProps}
+        live
       />,
     );
 
     const getTurnToggle = () =>
       screen.getByTestId('chat-turn-activity').querySelector('button');
-    expect(getTurnToggle()).toHaveAttribute('aria-expanded', 'false');
+    expect(getTurnToggle()).toHaveAttribute('aria-expanded', 'true');
 
     rerender(
       <ChatTurnView
@@ -500,11 +508,8 @@ describe('ChatTurnView auto-collapse', () => {
             ],
           },
         })}
-        chatId="chat-1"
-        sessionId="session-1"
-        userId="user-1"
-        reference={{ chunks: [], doc_aggs: [], total: 0 }}
-        canSend
+        {...TurnProps}
+        live
       />,
     );
 
@@ -585,11 +590,9 @@ describe('ChatTurnView auto-collapse', () => {
     render(
       <ChatTurnView
         item={saved}
-        chatId="chat-1"
+        {...TurnProps}
         sessionId="session-1"
-        userId="user-1"
-        reference={{ chunks: [], doc_aggs: [], total: 0 }}
-        canSend
+        live={false}
       />,
     );
     const turnToggle = screen
@@ -620,11 +623,8 @@ describe('ChatTurnView auto-collapse', () => {
             ],
           },
         })}
-        chatId="chat-1"
-        sessionId="session-1"
-        userId="user-1"
-        reference={{ chunks: [], doc_aggs: [], total: 0 }}
-        canSend
+        {...TurnProps}
+        live
       />,
     );
 

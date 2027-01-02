@@ -18,6 +18,7 @@ package dao
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"ragflow/internal/common"
 	"ragflow/internal/dao/transaction"
@@ -28,6 +29,23 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+// idQueryBatchSize bounds the ids per IN query to stay under SQL placeholder limits.
+const idQueryBatchSize = 400
+
+// forEachIDBatch invokes fn with slices of at most idQueryBatchSize ids.
+func forEachIDBatch(ids []string, fn func(batch []string) error) error {
+	for start := 0; start < len(ids); start += idQueryBatchSize {
+		end := start + idQueryBatchSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		if err := fn(ids[start:end]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // DocumentDAO document data access object
 type DocumentDAO struct{}
@@ -149,13 +167,15 @@ type SourceDirectoryCount struct {
 }
 
 // ListSourceDirectoryCounts groups a dataset's documents by their source folder.
-func (dao *DocumentDAO) ListSourceDirectoryCounts(ctx context.Context, db *gorm.DB, kbID string) ([]SourceDirectoryCount, error) {
+func (dao *DocumentDAO) ListSourceDirectoryCounts(ctx context.Context, db *gorm.DB, kbID string, accessScope *permission.QueryScope) ([]SourceDirectoryCount, error) {
 	var rows []SourceDirectoryCount
-	err := db.WithContext(ctx).Model(&entity.Document{}).
+	query := db.WithContext(ctx).Model(&entity.Document{}).
 		Select("source_dir, COUNT(*) AS total").
-		Where("kb_id = ? AND source_dir IS NOT NULL AND source_dir <> ''", kbID).
-		Group("source_dir").
-		Scan(&rows).Error
+		Where("document.kb_id = ? AND document.source_dir IS NOT NULL AND document.source_dir <> ''", kbID)
+	if accessScope != nil {
+		query = accessScope.Apply(query)
+	}
+	err := query.Group("source_dir").Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}
@@ -220,9 +240,8 @@ func restoredParseMarkerExpression(db *gorm.DB) string {
 	return restoredParseMarkerExists
 }
 
-// runStatusExpression is the status a row showed before restores were
-// distinguishable: the latest ingestion task's status, or the legacy run column
-// for a database written before the task table existed.
+// A running or queued parse without an ingestion task cannot resume.
+// Report it as failed so the user can start a new parse.
 func runStatusExpression(db *gorm.DB) string {
 	const taskStatus = "COALESCE(NULLIF(ingestion_task.status, ''), 'UNSTART')"
 	if !db.Migrator().HasColumn(&entity.Document{}, "run") {
@@ -231,11 +250,9 @@ func runStatusExpression(db *gorm.DB) string {
 
 	return `CASE
 		WHEN ingestion_task.id IS NOT NULL THEN ` + taskStatus + `
-		WHEN document.run = '1' THEN 'RUNNING'
 		WHEN document.run = '2' THEN 'STOPPED'
 		WHEN document.run = '3' THEN 'COMPLETED'
-		WHEN document.run = '4' THEN 'FAILED'
-		WHEN document.run = '5' THEN 'SCHEDULED'
+		WHEN document.run IN ('1', '4', '5') THEN 'FAILED'
 		ELSE 'UNSTART'
 	END`
 }
@@ -294,6 +311,29 @@ func (dao *DocumentDAO) ListByKBIDWithOptions(ctx context.Context, db *gorm.DB, 
 		Limit(opts.Limit).
 		Scan(&documents).Error
 	return documents, total, err
+}
+
+// CountByKBIDWithOptions counts the same joined document rows used by the
+// paginated list, including its access scope and filters.
+func (dao *DocumentDAO) CountByKBIDWithOptions(ctx context.Context, db *gorm.DB, opts DocumentListOptions) (int64, error) {
+	if opts.documentCircuit().IsCircuitOpen() {
+		return 0, nil
+	}
+
+	var total int64
+	query := db.WithContext(ctx).Table("document").
+		Joins("JOIN file2document ON file2document.document_id = document.id").
+		Joins("JOIN file ON file.id = file2document.file_id")
+	var ingestionStatus string
+	if len(opts.RunStatuses) > 0 {
+		ingestionStatus = buildDocumentListIngestionStatusExpression(db)
+		query = query.Joins(latestIngestionTaskJoin)
+	}
+	query = applyDocumentListFilters(query, opts, true, ingestionStatus)
+	if err := query.Count(&total).Error; err != nil {
+		return 0, err
+	}
+	return total, nil
 }
 
 // GetFilterByKBID returns aggregate filter counts for documents in a dataset.
@@ -378,6 +418,22 @@ func (dao *DocumentDAO) ListIDsByKBIDWithOptions(ctx context.Context, db *gorm.D
 		return nil, err
 	}
 	return ids, nil
+}
+
+// FilterCompletedDocumentIDs returns enabled candidates whose current content
+// is complete. A document can have compiled rows before its ingestion succeeds.
+// Use the document list's latest-task and restore rules without requiring a file.
+func (dao *DocumentDAO) FilterCompletedDocumentIDs(ctx context.Context, db *gorm.DB, kbID string, candidates []string) ([]string, error) {
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	var ids []string
+	err := db.WithContext(ctx).Table("document").Joins(latestIngestionTaskJoin).
+		Where("document.kb_id = ? AND document.id IN ?", kbID, candidates).
+		Where("document.status IS NULL OR document.status <> ?", "0").
+		Where("("+buildDocumentListIngestionStatusExpression(db)+") = ?", common.COMPLETED).
+		Pluck("document.id", &ids).Error
+	return ids, err
 }
 
 // ListValidDocumentIDsByKBID pages the enabled documents of one dataset in
@@ -604,14 +660,35 @@ func (dao *DocumentDAO) ListParserConfigsByKBIDs(ctx context.Context, db *gorm.D
 	return result, nil
 }
 
-// GetByIDs retrieves documents by multiple IDs
+// GetByIDs retrieves documents by multiple IDs in batches.
 func (dao *DocumentDAO) GetByIDs(ctx context.Context, db *gorm.DB, ids []string) ([]*entity.Document, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
+	unique := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return nil, nil
+	}
 	var documents []*entity.Document
-	err := db.WithContext(ctx).Model(&entity.Document{}).Where("id IN ?", ids).Find(&documents).Error
-	if err != nil {
+	if err := forEachIDBatch(unique, func(batch []string) error {
+		var rows []*entity.Document
+		if err := db.WithContext(ctx).Model(&entity.Document{}).Where("id IN ?", batch).Find(&rows).Error; err != nil {
+			return err
+		}
+		documents = append(documents, rows...)
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 	return documents, nil
@@ -622,26 +699,6 @@ func (dao *DocumentDAO) GetByDocumentIDAndDatasetID(ctx context.Context, db *gor
 	var document entity.Document
 	err := db.WithContext(ctx).Where("id = ? AND kb_id = ?", documentID, datasetID).First(&document).Error
 	return &document, err
-}
-
-// CountByTenantID counts documents belonging to datasets owned by a tenant.
-func (dao *DocumentDAO) CountByTenantID(ctx context.Context, db *gorm.DB, tenantID string) (int64, error) {
-	var count int64
-	err := db.WithContext(ctx).Model(&entity.Document{}).
-		Joins("JOIN knowledgebase ON knowledgebase.id = document.kb_id").
-		Where("knowledgebase.tenant_id = ?", tenantID).
-		Count(&count).Error
-	return count, err
-}
-
-// CountByUserID counts documents attributed to a user. created_by may contain
-// either a user ID or a tenant ID, so it is not a reliable user scope.
-func (dao *DocumentDAO) CountByUserID(ctx context.Context, db *gorm.DB, userID string) (int64, error) {
-	var count int64
-	err := db.WithContext(ctx).Model(&entity.Document{}).
-		Where("user_id = ?", userID).
-		Count(&count).Error
-	return count, err
 }
 
 // CountByKBAndSourceTypes counts documents from the selected sources in one dataset.
@@ -715,12 +772,82 @@ func (dao *DocumentDAO) GetParsingStatusByKBID(ctx context.Context, db *gorm.DB,
 	return result, nil
 }
 
+// GetParsingStatusByKBIDs counts each dataset's documents by the status the
+// dataset's document list shows for them (buildDocumentListIngestionStatusExpression):
+// the latest ingestion task's status, or the legacy run column for documents
+// that have no task. Every requested dataset gets all five counters, so a
+// dataset without documents reports zeros.
+func (dao *DocumentDAO) GetParsingStatusByKBIDs(ctx context.Context, db *gorm.DB, kbIDs []string) (map[string]map[string]int64, error) {
+	result := make(map[string]map[string]int64, len(kbIDs))
+	for _, kbID := range kbIDs {
+		result[kbID] = map[string]int64{
+			"unstart_count": 0,
+			"running_count": 0,
+			"cancel_count":  0,
+			"done_count":    0,
+			"fail_count":    0,
+		}
+	}
+	if len(kbIDs) == 0 {
+		return result, nil
+	}
+
+	var rows []struct {
+		KbID   string `gorm:"column:kb_id"`
+		Status string `gorm:"column:ingestion_status"`
+		Cnt    int64  `gorm:"column:cnt"`
+	}
+	// Derive the status per document first, then group on the derived column;
+	// see GetFilterByKBID for why MySQL needs the derived table.
+	docRows := db.WithContext(ctx).Table("document").
+		Select("document.kb_id AS kb_id, "+buildDocumentListIngestionStatusExpression(db)+" AS ingestion_status").
+		Joins(latestIngestionTaskJoin).
+		Where("document.kb_id IN ?", kbIDs)
+	err := db.WithContext(ctx).Table("(?) AS doc_rows", docRows).
+		Select("doc_rows.kb_id AS kb_id, doc_rows.ingestion_status AS ingestion_status, COUNT(*) AS cnt").
+		Group("doc_rows.kb_id, doc_rows.ingestion_status").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+
+	for _, row := range rows {
+		counts, ok := result[row.KbID]
+		if !ok {
+			continue
+		}
+		switch row.Status {
+		case common.UNSTART, common.CREATED, common.SCHEDULED:
+			counts["unstart_count"] += row.Cnt
+		case common.RUNNING, common.STOPPING:
+			counts["running_count"] += row.Cnt
+		case common.STOPPED:
+			counts["cancel_count"] += row.Cnt
+		case common.COMPLETED:
+			counts["done_count"] += row.Cnt
+		case common.FAILED:
+			counts["fail_count"] += row.Cnt
+		default:
+			common.Warn(fmt.Sprintf("GetParsingStatusByKBIDs: unrecognized document status %q for dataset %s (count: %d)", row.Status, row.KbID, row.Cnt))
+		}
+	}
+	return result, nil
+}
+
 // NameExistsInKB reports whether a document with the given name already
 // exists in the dataset, comparing names case-insensitively.
 func (dao *DocumentDAO) NameExistsInKB(ctx context.Context, db *gorm.DB, kbID, name string) (bool, error) {
-	var count int64
+	var hit int
 	err := db.WithContext(ctx).Model(&entity.Document{}).
-		Where("LOWER(name) = LOWER(?) AND kb_id = ?", name, kbID).
-		Count(&count).Error
-	return count > 0, err
+		Select("1").
+		Where("kb_id = ? AND LOWER(name) = LOWER(?)", kbID, name).
+		Limit(1).
+		Take(&hit).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
