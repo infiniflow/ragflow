@@ -386,8 +386,22 @@ class RAGFlow:
         if res.get("code") != 0:
             raise RAGFlowError(res["message"])
 
-    def create_memory(self, name: str, memory_type: list[str], embd_id: str, llm_id: str):
+    def create_memory(
+        self,
+        name: str,
+        memory_type: list[str],
+        embd_id: str,
+        llm_id: str,
+        *,
+        decision_id: str | None = None,
+        rerank_id: str | None = None,
+    ) -> Memory:
+        """Create a memory with optional decision and reranking models."""
         payload = {"name": name, "memory_type": memory_type, "embd_id": embd_id, "llm_id": llm_id}
+        if decision_id is not None:
+            payload["decision_id"] = decision_id
+        if rerank_id is not None:
+            payload["rerank_id"] = rerank_id
         res = self.post("/memories", payload)
         res = res.json()
         if res.get("code") != 0:

@@ -2207,7 +2207,10 @@ RAGFlow.create_memory(
     name: str,
     memory_type: list[str],
     embd_id: str,
-    llm_id: str
+    llm_id: str,
+    *,
+    decision_id: str | None = None,
+    rerank_id: str | None = None,
 ) -> Memory
 ```
 
@@ -2242,6 +2245,15 @@ The name of the chat model to use. For example: `"glm-4-flash@ZHIPU-AI"`
 
 - Maximum 255 characters
 - Must follow `model_name@model_factory` format
+
+##### decision_id: `string`, *Optional*
+
+The decision model that screens rows during consolidation and reranks recalled memories.
+
+##### rerank_id: `string`, *Optional*
+
+The model that reranks recalled memories when no decision model is configured.
+Pass these options by keyword. The SDK omits each option set to `None`.
 
 #### Returns
 

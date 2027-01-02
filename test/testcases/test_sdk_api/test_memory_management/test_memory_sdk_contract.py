@@ -74,6 +74,28 @@ def test_create_payload_and_memory_response(sdk, http, model_ids):
     assert json.loads(request.body) == arguments
 
 
+@pytest.mark.parametrize(
+    "models",
+    [
+        {"decision_id": "judge@provider"},
+        {"rerank_id": "reranker@provider"},
+        {"decision_id": "judge@provider", "rerank_id": "reranker@provider"},
+        {"decision_id": None, "rerank_id": None},
+    ],
+)
+def test_create_memory_optional_models(sdk, http, models):
+    supplied = {key: value for key, value in models.items() if value is not None}
+    resolved = {f"tenant_{key}": f"resolved-{key}" for key in supplied}
+    http.return_value.json.return_value = {"code": 0, "data": {"id": "memory-id", **supplied, **resolved}}
+
+    memory = sdk.create_memory(**CREATE_ARGUMENTS, **models)
+
+    request = assert_request(http, "POST", "/memories")
+    assert json.loads(request.body) == {**CREATE_ARGUMENTS, **supplied}
+    assert memory.tenant_decision_id == resolved.get("tenant_decision_id")
+    assert memory.tenant_rerank_id == resolved.get("tenant_rerank_id")
+
+
 @pytest.mark.parametrize("missing", ["name", "memory_type", "embd_id", "llm_id"])
 def test_create_requires_each_argument(sdk, http, missing):
     arguments = {key: value for key, value in CREATE_ARGUMENTS.items() if key != missing}
