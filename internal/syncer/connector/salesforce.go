@@ -17,11 +17,13 @@
 package connector
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/url"
@@ -1131,6 +1133,37 @@ func isMapOrSlice(value any) bool {
 type salesforceQueryPage struct {
 	Records        []map[string]any `json:"records"`
 	NextRecordsURL string           `json:"nextRecordsUrl"`
+}
+
+func (p *salesforceQueryPage) UnmarshalJSON(data []byte) error {
+	type page salesforceQueryPage
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode((*page)(p)); err != nil {
+		return err
+	}
+	for _, record := range p.Records {
+		salesforcePlainNumbers(record)
+	}
+	return nil
+}
+
+func salesforcePlainNumbers(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		for key, item := range typed {
+			typed[key] = salesforcePlainNumbers(item)
+		}
+	case []any:
+		for index, item := range typed {
+			typed[index] = salesforcePlainNumbers(item)
+		}
+	case json.Number:
+		if number, _, err := big.ParseFloat(typed.String(), 10, 256, big.ToNearestEven); err == nil {
+			return json.Number(number.Text('f', -1))
+		}
+	}
+	return value
 }
 
 // salesforceSObjectsResponse is the /sobjects global describe payload.
