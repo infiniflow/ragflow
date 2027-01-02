@@ -482,7 +482,7 @@ describe('API-key-gated model listing (SystemOne / RAGcon)', () => {
     );
   });
 
-  it.each(['RAGcon'])(
+  it.each(['RAGcon', 'HIPS'])(
     'defers the %s draft auto-fetch without an API key',
     async (providerName) => {
       let apiKey = '';

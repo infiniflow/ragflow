@@ -29,6 +29,28 @@ type HIPSModel struct {
 	*OpenAIAPICompatibleModel
 }
 
+// hipsJSONModeModels are the HIPS chat models that take response_format. Any
+// other model refuses a request that carries it.
+var hipsJSONModeModels = map[string]bool{
+	"claude-opus-5-5":                     true,
+	"claude-sonnet-5-5":                   true,
+	"deepseek-v4-pro":                     true,
+	"deepseek-v4-pro-0813":                true,
+	"deepseek-v4.1-flash":                 true,
+	"deepseek-v4.1-flash-1017":            true,
+	"deepseek-v4.1-flash-1214":            true,
+	"deepseek-v4.1-flash-1214-uncensored": true,
+	"deepseek-v4.1-flash-uncensored-fast": true,
+	"gemini-carbon-latest":                true,
+	"gemini-helium":                       true,
+	"gemini-neon-latest":                  true,
+	"glm-5.3":                             true,
+	"glm-5.4":                             true,
+	"hy4.1-flash":                         true,
+	"kimi-k3.1-pro":                       true,
+	"mimo-v2.6-pro":                       true,
+}
+
 // NewHIPSModel creates a HIPS driver.
 func NewHIPSModel(baseURL map[string]string, urlSuffix URLSuffix) *HIPSModel {
 	model := &HIPSModel{
@@ -41,6 +63,9 @@ func NewHIPSModel(baseURL map[string]string, urlSuffix URLSuffix) *HIPSModel {
 	// HIPS answers 400 to a request field it does not take.
 	model.adaptChatBody = func(reqBody map[string]any, _ *ChatConfig, _ []Message) {
 		delete(reqBody, "do_sample")
+		if name, _ := reqBody["model"].(string); !hipsJSONModeModels[name] {
+			delete(reqBody, "response_format")
+		}
 	}
 	return model
 }

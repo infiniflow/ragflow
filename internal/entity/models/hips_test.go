@@ -67,6 +67,24 @@ func TestHIPSChatLeavesOutDoSample(t *testing.T) {
 	}
 }
 
+func TestHIPSChatJSONMode(t *testing.T) {
+	gateway := newCompatibleGateway(t, hipsSpec)
+	for _, tc := range []struct {
+		model string
+		sent  bool
+	}{
+		{model: "glm-5.4", sent: true},
+		{model: "gpt-oss-120b", sent: false},
+	} {
+		for _, stream := range []bool{false, true} {
+			body := gateway.sentChatBody(t, tc.model, &ChatConfig{JSONMode: ptr(true)}, stream)
+			if _, sent := body["response_format"]; sent != tc.sent {
+				t.Errorf("%s stream=%t: %v", tc.model, stream, body)
+			}
+		}
+	}
+}
+
 func TestHIPSSpeechVoice(t *testing.T) {
 	withSSRFBypass(t)
 	var sent map[string]any
