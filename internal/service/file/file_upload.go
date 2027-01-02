@@ -110,31 +110,10 @@ func (s *FileService) UploadFile(ctx context.Context, parentID string, files []*
 			return nil, fmt.Errorf("invalid filename %q", filename)
 		}
 
-		var idList []string
-		idList, err = s.fileDAO.GetIDListByID(ctx, dao.DB, parentID, fileObjNames, 1, []string{parentID})
-		if err != nil {
-			return nil, fmt.Errorf("failed to get file ID list: %w", err)
-		}
-
 		var lastFolder *entity.File
-		if len(fileObjNames) != len(idList)-1 {
-			lastID := idList[len(idList)-1]
-			lastFolder, err = s.fileDAO.GetByID(ctx, dao.DB, lastID)
-			if err != nil {
-				return nil, fmt.Errorf("folder not found")
-			}
-			var createdFolder *entity.File
-			createdFolder, err = s.createFolderRecursive(ctx, lastFolder, fileObjNames, len(idList), tenantID)
-			if err != nil {
-				return nil, fmt.Errorf("failed to create folder: %w", err)
-			}
-			lastFolder = createdFolder
-		} else {
-			lastID := idList[len(idList)-2]
-			lastFolder, err = s.fileDAO.GetByID(ctx, dao.DB, lastID)
-			if err != nil {
-				return nil, fmt.Errorf("folder not found")
-			}
+		lastFolder, err = s.resolveUploadFolder(ctx, parentID, fileObjNames, tenantID)
+		if err != nil {
+			return nil, err
 		}
 
 		baseName := fileObjNames[len(fileObjNames)-1]
@@ -190,6 +169,33 @@ func (s *FileService) UploadFile(ctx context.Context, parentID string, files []*
 	}
 
 	return result, nil
+}
+
+// resolveUploadFolder walks the path components below parentID, creating any
+// missing folders, and returns the folder that should hold the uploaded file.
+func (s *FileService) resolveUploadFolder(ctx context.Context, parentID string, fileObjNames []string, tenantID string) (*entity.File, error) {
+	idList, err := s.fileDAO.GetIDListByID(ctx, dao.DB, parentID, fileObjNames, 1, []string{parentID})
+	if err != nil {
+		return nil, fmt.Errorf("failed to get file ID list: %w", err)
+	}
+
+	if len(fileObjNames) != len(idList)-1 {
+		lastFolder, err := s.fileDAO.GetByID(ctx, dao.DB, idList[len(idList)-1])
+		if err != nil {
+			return nil, fmt.Errorf("folder not found")
+		}
+		createdFolder, err := s.createFolderRecursive(ctx, lastFolder, fileObjNames, len(idList), tenantID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create folder: %w", err)
+		}
+		return createdFolder, nil
+	}
+
+	lastFolder, err := s.fileDAO.GetByID(ctx, dao.DB, idList[len(idList)-2])
+	if err != nil {
+		return nil, fmt.Errorf("folder not found")
+	}
+	return lastFolder, nil
 }
 
 func readDeploymentUploadData(r io.Reader, maxBytes int64) ([]byte, error) {

@@ -250,6 +250,27 @@ func setupFolderTestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
+// seedParentFolderAndFakeStorage seeds a parent folder and swaps the storage
+// factory for a fake, so upload tests can assert that nothing was written.
+func seedParentFolderAndFakeStorage(t *testing.T) (*entity.File, *fakeStorage) {
+	t.Helper()
+	db := setupFolderTestDB(t)
+	parent := &entity.File{
+		ID: "folder-1", ParentID: "root-1", TenantID: "tenant-1",
+		CreatedBy: "tenant-1", Name: "root", Type: FileTypeFolder,
+	}
+	if err := db.Create(parent).Error; err != nil {
+		t.Fatalf("seed parent folder: %v", err)
+	}
+
+	store := &fakeStorage{}
+	factory := storage.GetStorageFactory()
+	original := factory.GetStorage()
+	factory.SetStorage(store)
+	t.Cleanup(func() { factory.SetStorage(original) })
+	return parent, store
+}
+
 func fileTestContext(t *testing.T, userID, tenantID string, memberIDs ...string) context.Context {
 	t.Helper()
 	members := append([]string{userID}, memberIDs...)
@@ -451,17 +472,7 @@ func TestFileService_UploadRejectsInaccessibleParent(t *testing.T) {
 }
 
 func TestFileService_UploadRejectsOverlongNameBeforePut(t *testing.T) {
-	db := setupFolderTestDB(t)
-	parent := &entity.File{ID: "folder-1", ParentID: "root-1", TenantID: "tenant-1", CreatedBy: "tenant-1", Name: "root", Type: FileTypeFolder}
-	if err := db.Create(parent).Error; err != nil {
-		t.Fatalf("seed parent folder: %v", err)
-	}
-
-	store := &fakeStorage{}
-	factory := storage.GetStorageFactory()
-	original := factory.GetStorage()
-	factory.SetStorage(store)
-	t.Cleanup(func() { factory.SetStorage(original) })
+	parent, store := seedParentFolderAndFakeStorage(t)
 
 	filename := strings.Repeat("a", 256) + ".txt"
 	fh := makeUploadInfoHeader(t, filename, []byte("x"))
