@@ -272,7 +272,7 @@ func migrateIngestionParserConfigs(ctx context.Context, db *gorm.DB) error {
 			continue
 		}
 		found = true
-		count, err := migrateIngestionParserConfigRows(ctx, db, target.model, target.table, false)
+		count, _, err := migrateIngestionParserConfigRows(ctx, db, target.model, target.table, false)
 		if err != nil {
 			return fmt.Errorf("migrate %s parser configs: %w", target.table, err)
 		}
@@ -287,9 +287,13 @@ func migrateIngestionParserConfigs(ctx context.Context, db *gorm.DB) error {
 
 // migrateIngestionParserConfigRows converts flat keys and removes retired
 // dataset sections in the initial pass. The later pass also normalizes nodes.
-func migrateIngestionParserConfigRows(ctx context.Context, db *gorm.DB, model any, table string, normalizeNodes bool) (int, error) {
+// It returns the number of converted rows and the ids of the rows it could not
+// convert, so a caller that must not record completion over an unconverted row
+// can see them.
+func migrateIngestionParserConfigRows(ctx context.Context, db *gorm.DB, model any, table string, normalizeNodes bool) (int, []string, error) {
 	cleanDatasetConfig := table == "knowledgebase" && !normalizeNodes
 	count := 0
+	var skipped []string
 	// Most documents reuse a small set of configurations. Cache successful
 	// conversions across pages, bounded by both input and output size.
 	cache := make(map[ingestionConfigCacheKey]ingestionConfigConversion)
@@ -318,12 +322,14 @@ func migrateIngestionParserConfigRows(ctx context.Context, db *gorm.DB, model an
 					if !ok {
 						if strings.TrimSpace(*row.ParserConfig) != "" {
 							logRow.logSkipped(errors.New("invalid parser_config JSON object"))
+							skipped = append(skipped, row.ID)
 						}
 						continue
 					}
 					changed, err := row.convertParserConfig(config, logRow, normalizeNodes)
 					if err != nil {
 						logRow.logSkipped(err)
+						skipped = append(skipped, row.ID)
 						if !cleanDatasetConfig {
 							continue
 						}
@@ -376,7 +382,7 @@ func migrateIngestionParserConfigRows(ctx context.Context, db *gorm.DB, model an
 		}
 		return err
 	})
-	return count, result.Error
+	return count, skipped, result.Error
 }
 
 func updateIngestionConfigs(tx *gorm.DB, model any, column string, updates []ingestionConfigUpdate) (int64, error) {
