@@ -2248,11 +2248,11 @@ The name of the chat model to use. For example: `"glm-4-flash@ZHIPU-AI"`
 
 ##### decision_id: `string`, *Optional*
 
-The decision model screens rows during consolidation. It also reranks recalled memories if no rerank model is configured or if that model fails.
+The decision model screens rows during consolidation. For single-memory recall, it also reranks results if no rerank model is configured or if that model fails.
 
 ##### rerank_id: `string`, *Optional*
 
-The model used first to rerank recalled memories, even when `decision_id` is also set.
+For single-memory recall, this model runs first, even when `decision_id` is set. When `search_message` queries multiple memories, it uses a shared reranker only if all selected memories specify the same nonempty `rerank_id` and it resolves for each of them. Multi-memory queries never fall back to the decision model for reranking.
 
 Pass these options by keyword. The SDK omits each option set to `None`.
 
