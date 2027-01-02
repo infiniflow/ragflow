@@ -70,10 +70,12 @@ const (
 	// intermediate iteration boundaries.
 	LoopStreamFinalOnly LoopStreamMode = "final_only"
 
-	// LoopStreamEveryIteration exposes each iteration's stream in
-	// sequence. Resume is iteration-granular: iterations already
-	// fully published are not replayed, while the interrupted
-	// iteration may be replayed from its start.
+	// LoopStreamEveryIteration exposes every iteration's chunks in order.
+	// Chunks are buffered and the reader is returned only after the loop
+	// finishes. If an iteration interrupts, the Stream call returns the
+	// interrupt error and no reader. A resumed run replays the chunks of
+	// all previously completed iterations, followed by the resumed
+	// iteration and any later ones.
 	LoopStreamEveryIteration LoopStreamMode = "every_iteration"
 )
 
@@ -561,15 +563,15 @@ func runLoopInvoke[T any](ctx context.Context, nodeKey string, sub compose.Runna
 }
 
 // runLoopStream executes the loop on the stream path. It mirrors
-// runLoopInvoke but forwards (or buffers) the per-iteration streams
-// to the caller. The implementation differs from the invoke path in
-// two ways:
+// runLoopInvoke but buffers and returns the iteration chunks as a
+// *schema.StreamReader once the loop completes. The implementation differs
+// from the invoke path in two ways:
 //
 //  1. The sub-workflow is invoked via sub.Stream, which yields a
 //     *schema.StreamReader per iteration.
-//  2. The stream-mode policy decides whether each iteration's reader
-//     is concatenated into a single output reader (FinalOnly) or
-//     released eagerly (EveryIteration).
+//  2. The stream-mode policy decides whether only the final iteration's
+//     chunks (FinalOnly) or all iterations' buffered chunks in order
+//     (EveryIteration) are returned once the loop finishes.
 //
 // Interrupt propagation follows the same CompositeInterrupt pattern
 // as the invoke path. The persisted state carries the StreamMode
