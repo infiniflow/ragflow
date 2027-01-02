@@ -1879,9 +1879,12 @@ print(message.reference)
 Agent.list_sessions(
     page: int = 1,
     page_size: int = 30,
-    orderby: str = "update_time",
+    orderby: str = "create_time",
     desc: bool = True,
-    id: str | None = None
+    id: str | None = None,
+    *,
+    include_history: bool = True,
+    include_dsl: bool = True
 ) -> List[Session]
 ```
 
@@ -1901,8 +1904,8 @@ The number of sessions on each page. Defaults to `30`.
 
 The field by which sessions should be sorted. Available options:
 
-- `"create_time"`
-- `"update_time"`(default)
+- `"create_time"` (default)
+- `"update_time"`
 
 ##### desc: `bool`
 
@@ -1911,6 +1914,14 @@ Indicates whether the retrieved sessions should be sorted in descending order. D
 ##### id: `string` or `None`
 
 The ID of the agent session to retrieve. Omit it or pass `None` for no ID filter.
+
+##### include_history: `bool`
+
+Set `include_history=False` to skip loading conversation history. Each session then has an empty `messages` list. Defaults to `True`.
+
+##### include_dsl: `bool`
+
+Set `include_dsl=False` to omit the workflow definition from each session. Defaults to `True`.
 
 #### Returns
 
@@ -1925,9 +1936,9 @@ from ragflow_sdk import RAGFlow
 rag_object = RAGFlow(api_key="<YOUR_API_KEY>", base_url="http://<YOUR_BASE_URL>:9380")
 AGENT_id = "AGENT_ID"
 agent = rag_object.get_agent(AGENT_id)
-sessions = agent.list_sessions()
+sessions = agent.list_sessions(include_history=False, include_dsl=False)
 for session in sessions:
-    print(session)
+    print(session.id, session.name)
 ```
 ---
 ### Delete agent's sessions

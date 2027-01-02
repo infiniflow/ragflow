@@ -163,6 +163,31 @@ def test_agent_list_sessions_empty(client, wire):
     assert Agent(client, {"id": "a1"}).list_sessions() == []
 
 
+@pytest.mark.parametrize("include_history,include_dsl", [(False, True), (True, False), (False, False)])
+def test_agent_list_sessions_optional_content(client, wire, include_history, include_dsl):
+    row = {"id": "s1", "agent_id": "a1", "name": "one"}
+    params = {"page": 2, "page_size": 5, "orderby": "create_time", "desc": True, "id": "s1"}
+    history = [{"role": "user", "content": "stored question"}]
+    if include_history:
+        row["message"] = history
+    else:
+        params["include_history"] = False
+    if include_dsl:
+        row["dsl"] = {"nodes": []}
+    else:
+        params["dsl"] = False
+    wire[1].update(data=[row], total=1)
+
+    agent = Agent(client, {"id": "a1"})
+    (session,) = agent.list_sessions(page=2, page_size=5, id="s1", include_history=include_history, include_dsl=include_dsl)
+
+    assert_call(wire, "get", "/agents/a1/sessions", params=params)
+    assert (session.id, session.agent_id, session.name) == ("s1", "a1", "one")
+    assert session.messages == (history if include_history else [])
+    assert session.message is session.messages
+    assert hasattr(session, "dsl") is include_dsl
+
+
 def test_listed_agent_session_history(client, wire):
     history = [{"role": "user", "content": "stored question"}]
     wire[1].update(data=[{"id": "s1", "agent_id": "a1", "message": history}], total=1)
