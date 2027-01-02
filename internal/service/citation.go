@@ -255,14 +255,21 @@ func applyCitations(answer string, sentences []string, sentenceIdx []int, cites 
 
 func cosineSimMatrix(a, b [][]float64) [][]float64 {
 	m := make([][]float64, len(a))
+	var norms []float64
 	for i := range a {
 		m[i] = make([]float64, len(b))
 		na := vecNorm(a[i])
 		if na == 0 {
 			continue
 		}
-		for j := range b {
-			nb := vecNorm(b[j])
+		// Only compute chunk norms if a sentence can match.
+		if norms == nil {
+			norms = make([]float64, len(b))
+			for j := range b {
+				norms[j] = vecNorm(b[j])
+			}
+		}
+		for j, nb := range norms {
 			if nb == 0 {
 				continue
 			}
