@@ -2248,11 +2248,12 @@ The name of the chat model to use. For example: `"glm-4-flash@ZHIPU-AI"`
 
 ##### decision_id: `string`, *Optional*
 
-The decision model that screens rows during consolidation and reranks recalled memories.
+The decision model screens rows during consolidation. It also reranks recalled memories if no rerank model is configured or if that model fails.
 
 ##### rerank_id: `string`, *Optional*
 
-The model that reranks recalled memories when no decision model is configured.
+The model used first to rerank recalled memories, even when `decision_id` is also set.
+
 Pass these options by keyword. The SDK omits each option set to `None`.
 
 #### Returns
