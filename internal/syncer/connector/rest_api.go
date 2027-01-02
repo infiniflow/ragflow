@@ -1106,8 +1106,6 @@ func (it *restAPIItemIterator) currentPagePosition() *restAPISyncCursor {
 // JSON extraction
 // ---------------------------------------------------------------------------
 
-// restAPIDecodePage decodes a response body. For a JSON object it also returns
-// the top-level keys in document order, which a Go map does not keep.
 func restAPIDecodePage(raw json.RawMessage) (any, []string, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
