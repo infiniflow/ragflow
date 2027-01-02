@@ -27,8 +27,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -540,5 +542,88 @@ func TestSSHEncryptedKeyAndDefaultHostKeys(t *testing.T) {
 	}
 	if err := callback(listener.Addr().String(), listener.Addr(), signer.PublicKey()); err == nil {
 		t.Fatal("unknown host accepted")
+	}
+}
+
+// TestParseRemoteEntriesReadsFileType: remoteListDir asks GNU find for the
+// type letter (%y). With %m (permission bits only, e.g. "644") no entry ever
+// carried S_IFREG or S_IFDIR, so collectArtifacts rejected every artifact as
+// "unsupported artifact entry" and the whole run failed.
+func TestParseRemoteEntriesReadsFileType(t *testing.T) {
+	root := "/tmp/ragflow-run/artifacts"
+	out := parseRemoteEntries(root+"/chart.png\t3\tf\n"+root+"/sub\t0\td\n"+root+"/link\t7\tl\n", root)
+	if len(out) != 3 {
+		t.Fatalf("got %d entries, want 3: %+v", len(out), out)
+	}
+	want := []remoteEntry{
+		{Name: "chart.png", Size: 3, Mode: 0o100000},
+		{Name: "sub", Size: 0, Mode: 0o040000},
+		{Name: "link", Size: 7, Mode: 0},
+	}
+	for i := range want {
+		if out[i] != want[i] {
+			t.Errorf("entry %d = %+v, want %+v", i, out[i], want[i])
+		}
+	}
+}
+
+// sshArtifactTree serves find and cat for a fake remote artifacts tree and
+// counts the files read.
+func sshArtifactTree(t *testing.T, dirs map[string][]string, reads *atomic.Int32) *ssh.Client {
+	t.Helper()
+	quoted := regexp.MustCompile(`^(find|cat) '([^']*)'`)
+	return newSSHExecTestClient(t, func(command string, stdio io.Reader) error {
+		w := stdio.(io.Writer)
+		m := quoted.FindStringSubmatch(command)
+		if m == nil {
+			return fmt.Errorf("unexpected command %q", command)
+		}
+		if m[1] == "cat" {
+			reads.Add(1)
+			_, err := io.WriteString(w, "x")
+			return err
+		}
+		for _, entry := range dirs[m[2]] {
+			kind := "f"
+			if strings.HasSuffix(entry, "/") {
+				kind, entry = "d", strings.TrimSuffix(entry, "/")
+			}
+			fmt.Fprintf(w, "%s/%s\t1\t%s\n", m[2], entry, kind)
+		}
+		return nil
+	})
+}
+
+// TestSSHCollectArtifactsNestedNamesAndLimit: files in different
+// subdirectories keep distinct, root-relative names, and maxArtifacts bounds
+// the whole tree, not each directory, before any extra file is read.
+func TestSSHCollectArtifactsNestedNamesAndLimit(t *testing.T) {
+	dirs := map[string][]string{
+		"/art":        {"a/", "b/"},
+		"/art/a":      {"chart.csv", "deep/"},
+		"/art/a/deep": {"x.png"},
+		"/art/b":      {"chart.csv"},
+	}
+	var reads atomic.Int32
+	p := &SSHProvider{timeout: 5, maxOutputBytes: 1 << 20, maxArtifactBytes: 1 << 20, maxArtifacts: 3}
+	got, err := p.collectArtifacts(t.Context(), sshArtifactTree(t, dirs, &reads), "/art")
+	if err != nil {
+		t.Fatalf("collectArtifacts: %v", err)
+	}
+	var names []string
+	for _, a := range got {
+		names = append(names, a["name"].(string))
+	}
+	if want := "a/chart.csv,a/deep/x.png,b/chart.csv"; strings.Join(names, ",") != want {
+		t.Fatalf("names = %v, want %s", names, want)
+	}
+
+	reads.Store(0)
+	p.maxArtifacts = 2
+	if got, err := p.collectArtifacts(t.Context(), sshArtifactTree(t, dirs, &reads), "/art"); err == nil {
+		t.Fatalf("collectArtifacts returned %d artifacts with maxArtifacts 2, want an error", len(got))
+	}
+	if n := reads.Load(); n > 2 {
+		t.Fatalf("read %d files with maxArtifacts 2", n)
 	}
 }
