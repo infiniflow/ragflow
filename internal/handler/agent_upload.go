@@ -64,6 +64,10 @@ func (h *AgentHandler) UploadAgentFile(c *gin.Context) {
 		common.RespondError(c, common.CodeArgumentError, "`canvas_id` is required.")
 		return
 	}
+	if !boundTokenAllowsResource(c, permission.ResourceKindCanvas, canvasID) {
+		common.RespondError(c, common.CodeUnauthorized, "API token is not authorized for this agent.")
+		return
+	}
 	if !requireRoleAction(c, "agent", permission.ActionRead) {
 		return
 	}

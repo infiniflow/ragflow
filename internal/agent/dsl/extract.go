@@ -21,7 +21,10 @@
 // the DSL before deciding whether to wire up a runtime component.
 package dsl
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // ExtractComponentInputForm returns the component's params.inputs. Malformed
 // params and inputs are errors, not missing forms.
@@ -207,4 +210,84 @@ func ExtractMode(dsl map[string]any) (string, error) {
 	params, _ := obj["params"].(map[string]any)
 	s, _ := params["mode"].(string)
 	return s, nil
+}
+
+// ExtractReferencedDatasetIDs returns all unique non-empty dataset/knowledge-base
+// IDs referenced by components (and nested agent tools) in a canvas DSL.
+func ExtractReferencedDatasetIDs(dsl map[string]any) []string {
+	if dsl == nil {
+		return nil
+	}
+	comps, ok := dsl["components"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var ids []string
+	appendIDs := func(raw any) {
+		switch typed := raw.(type) {
+		case string:
+			if v := strings.TrimSpace(typed); v != "" {
+				if _, exists := seen[v]; !exists {
+					seen[v] = struct{}{}
+					ids = append(ids, v)
+				}
+			}
+		case []string:
+			for _, item := range typed {
+				if v := strings.TrimSpace(item); v != "" {
+					if _, exists := seen[v]; !exists {
+						seen[v] = struct{}{}
+						ids = append(ids, v)
+					}
+				}
+			}
+		case []any:
+			for _, item := range typed {
+				s, ok := item.(string)
+				if !ok {
+					continue
+				}
+				if v := strings.TrimSpace(s); v != "" {
+					if _, exists := seen[v]; !exists {
+						seen[v] = struct{}{}
+						ids = append(ids, v)
+					}
+				}
+			}
+		}
+	}
+
+	var walkParams func(params map[string]any)
+	walkParams = func(params map[string]any) {
+		if params == nil {
+			return
+		}
+		appendIDs(params["kb_ids"])
+		appendIDs(params["dataset_ids"])
+		tools, _ := params["tools"].([]any)
+		for _, rawTool := range tools {
+			tool, ok := rawTool.(map[string]any)
+			if !ok {
+				continue
+			}
+			if toolParams, ok := tool["params"].(map[string]any); ok {
+				walkParams(toolParams)
+			}
+		}
+	}
+
+	for _, raw := range comps {
+		cm, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		_, fields := componentFields(cm)
+		if fields == nil {
+			continue
+		}
+		params, _ := fields["params"].(map[string]any)
+		walkParams(params)
+	}
+	return ids
 }

@@ -18,13 +18,25 @@ package service
 
 import (
 	"context"
+	"errors"
+	"slices"
+	"strings"
 
+	"gorm.io/gorm"
+
+	"ragflow/internal/agent/dsl"
 	"ragflow/internal/dao"
+	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 )
 
 // CheckDocumentAccess requires access to both the dataset and the document.
+// When the request carries a resource-bound shared token scope, the target
+// dataset must also belong to the integration that token was issued for.
 func CheckDocumentAccess(ctx context.Context, documentID, datasetID string, operation permission.Operation) error {
+	if err := checkTokenScopeDatasetAccess(ctx, datasetID, operation); err != nil {
+		return err
+	}
 	checker := permission.NewDatabaseChecker(dao.DB)
 	if err := checker.CheckResource(ctx, permission.ResourceRef{
 		Kind: permission.ResourceKindDataset,
@@ -36,6 +48,99 @@ func CheckDocumentAccess(ctx context.Context, documentID, datasetID string, oper
 		Kind: permission.ResourceKindDocument,
 		ID:   documentID,
 	}, operation)
+}
+
+func checkTokenScopeDatasetAccess(ctx context.Context, datasetID string, operation permission.Operation) error {
+	scope, ok := permission.TokenScopeFromContext(ctx)
+	if !ok {
+		return nil
+	}
+	if operation != permission.OperationRead || strings.TrimSpace(datasetID) == "" || dao.DB == nil {
+		return permission.ErrPermissionDenied
+	}
+	allowed, err := tokenScopeAllowsDataset(ctx, dao.DB, scope, strings.TrimSpace(datasetID))
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return permission.ErrPermissionDenied
+	}
+	return nil
+}
+
+func tokenScopeAllowsDataset(ctx context.Context, db *gorm.DB, scope permission.TokenScope, datasetID string) (bool, error) {
+	checker := permission.NewDatabaseChecker(db)
+	migrator := db.Migrator()
+
+	if scope.AllowsSource(permission.ResourceKindChat) && migrator.HasTable(&entity.Chat{}) {
+		var chat entity.Chat
+		err := db.WithContext(ctx).Where("id = ?", scope.ResourceID).Take(&chat).Error
+		if err == nil {
+			if chat.Status != nil && *chat.Status != string(entity.StatusValid) {
+				return false, nil
+			}
+			if checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chat.ID}, permission.OperationRead) != nil {
+				return false, nil
+			}
+			for _, raw := range chat.KBIDs {
+				if id, ok := raw.(string); ok && strings.TrimSpace(id) == datasetID {
+					return true, nil
+				}
+			}
+			return false, nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, err
+		}
+	}
+
+	if scope.AllowsSource(permission.ResourceKindCanvas) && migrator.HasTable(&entity.UserCanvas{}) {
+		var canvas entity.UserCanvas
+		err := db.WithContext(ctx).Where("id = ?", scope.ResourceID).Take(&canvas).Error
+		if err == nil {
+			if checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: canvas.ID}, permission.OperationRead) != nil {
+				return false, nil
+			}
+			if slices.Contains(dsl.ExtractReferencedDatasetIDs(map[string]any(canvas.DSL)), datasetID) {
+				return true, nil
+			}
+			if migrator.HasTable(&entity.UserCanvasVersion{}) {
+				version, vErr := dao.NewUserCanvasVersionDAO().GetLatestReleased(ctx, db, canvas.ID)
+				if vErr == nil && version != nil && slices.Contains(dsl.ExtractReferencedDatasetIDs(map[string]any(version.DSL)), datasetID) {
+					return true, nil
+				}
+				if vErr != nil && !errors.Is(vErr, dao.ErrUserCanvasVersionNotFound) {
+					return false, vErr
+				}
+			}
+			return false, nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, err
+		}
+	}
+
+	if scope.AllowsSource(permission.ResourceKindSearchApp) && migrator.HasTable(&entity.Search{}) {
+		var search entity.Search
+		err := db.WithContext(ctx).Where("id = ?", scope.ResourceID).Take(&search).Error
+		if err == nil {
+			if search.Status != nil && *search.Status != string(entity.StatusValid) {
+				return false, nil
+			}
+			if checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindSearchApp, ID: search.ID}, permission.OperationRead) != nil {
+				return false, nil
+			}
+			if slices.Contains(stringSliceFromSearchConfig(search.SearchConfig["kb_ids"]), datasetID) {
+				return true, nil
+			}
+			return false, nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, err
+		}
+	}
+
+	return false, nil
 }
 
 // ListReadableDocumentIDs returns the requested documents visible to the

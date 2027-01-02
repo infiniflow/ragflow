@@ -301,7 +301,11 @@ func (s *DocumentService) sandboxArtifactDialogIDs(ctx context.Context, filename
 }
 
 func (s *DocumentService) sandboxArtifactAccessible(ctx context.Context, filename string) bool {
+	scope, hasScope := permission.TokenScopeFromContext(ctx)
 	for _, dialogID := range s.sandboxArtifactDialogIDs(ctx, filename) {
+		if hasScope && !scope.AllowsResource(permission.ResourceKindCanvas, dialogID) {
+			continue
+		}
 		if permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: dialogID}, permission.OperationRead) == nil {
 			return true
 		}

@@ -67,6 +67,9 @@ func NewBotService(agentSvc *AgentService) *BotService {
 func (s *BotService) ChatbotInfo(ctx context.Context, dialogID string) (
 	title, avatar, prologue, llmID string, hasWebSearch bool, ec common.ErrorCode, err error,
 ) {
+	if scope, ok := permission.TokenScopeFromContext(ctx); ok && !scope.AllowsResource(permission.ResourceKindChat, dialogID) {
+		return "", "", "", "", false, common.CodeUnauthorized, errors.New("API token is not authorized for this chatbot.")
+	}
 	if err = permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: dialogID}, permission.OperationRead); err != nil {
 		ec, err = permissionresponse.NormalizeHidden(err)
 		return "", "", "", "", false, ec, err
@@ -105,6 +108,10 @@ func (s *BotService) AgentbotInputs(ctx context.Context, agentID string) (
 ) {
 	cv, err := s.loadCanvas(ctx, agentID, permission.OperationRead)
 	if err != nil {
+		var coded *common.CodedError
+		if errors.As(err, &coded) {
+			return "", "", "", "", nil, coded.Code, err
+		}
 		return "", "", "", "", nil, common.CodeDataError, err
 	}
 	dslMap := canvasDSLMap(cv)
@@ -185,6 +192,10 @@ var errEmbedWebSessionReadOnly = errors.New("web embed sessions are read-only")
 func (s *BotService) AgentbotLogs(ctx context.Context, agentID, messageID string) (map[string]any, common.ErrorCode, error) {
 	cv, err := s.loadCanvas(ctx, agentID, permission.OperationRead)
 	if err != nil {
+		var coded *common.CodedError
+		if errors.As(err, &coded) {
+			return nil, coded.Code, err
+		}
 		return nil, common.CodeDataError, err
 	}
 	if IsIngestionCanvas(cv) && !IngestionPipelinePreviewEnabled() {
@@ -257,6 +268,9 @@ type ChatbotCompletionRequest struct {
 func (s *BotService) loadCanvas(ctx context.Context, agentID string, operation permission.Operation) (*entity.UserCanvas, error) {
 	if agentID == "" {
 		return nil, dao.ErrUserCanvasNotFound
+	}
+	if scope, ok := permission.TokenScopeFromContext(ctx); ok && !scope.AllowsResource(permission.ResourceKindCanvas, agentID) {
+		return nil, common.NewCodedError(common.CodeUnauthorized, "API token is not authorized for this agent.")
 	}
 	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: agentID}, operation); err != nil {
 		if errors.Is(err, permission.ErrResourceNotFound) || errors.Is(err, permission.ErrPermissionDenied) || errors.Is(err, permission.ErrUnauthenticated) {
