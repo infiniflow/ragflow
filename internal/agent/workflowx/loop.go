@@ -591,8 +591,6 @@ func runLoopStream[T any](
 	shouldQuit LoopCondition[T],
 	options *loopOptions,
 ) (*schema.StreamReader[T], error) {
-	var zero T
-
 	snap, err := loadLoopSnapshot[T](ctx, options.streamMode)
 	if err != nil {
 		return nil, err
@@ -614,188 +612,114 @@ func runLoopStream[T any](
 	subCheckID := snap.subCheckID
 	bridgeState := newLoopBridgeState(snap.subCheckpoints)
 
-	// Pre-allocate the per-iteration readers we will concatenate.
-	// The readers are populated lazily by `produce` below and then
-	// consumed by the merge step. We need an upper bound so we can
-	// size the slice: maxIterations is always set (default or
-	// user-supplied), so a bound of maxIterations - snap.startIteration + 1
-	// is safe and tight.
-	remaining := max(options.maxIterations-snap.startIteration+1, 1)
-
 	streamMode := snap.streamMode
-	streamReaders := make([]*schema.StreamReader[T], 0, remaining)
 	replayHistory := cloneByteSlices(snap.replayChunks)
-	prefilledReplay := false
+	var outChunks []T
 	if streamMode == LoopStreamEveryIteration && len(replayHistory) > 0 {
-		// Resume is iteration-granular, not chunk-granular: we can
-		// deterministically replay fully persisted iteration output,
-		// but the public Eino APIs do not expose a reliable downstream
-		// chunk cursor for "resume from the first un-emitted chunk".
+		// Resume is iteration-granular, not chunk-granular: replay chunks from
+		// iterations that completed before the interrupt; the resumed
+		// iteration itself was never added to replayHistory and will append
+		// its own output below once it finishes.
 		replayed, derr := decodeReplayChunks[T](replayHistory)
 		if derr != nil {
 			return nil, fmt.Errorf("%w: decode replay chunks: %w", ErrLoopResumeStateInvalid, derr)
 		}
-		streamReaders = append(streamReaders, schema.StreamReaderFromArray(replayed))
-		prefilledReplay = true
+		outChunks = append(outChunks, replayed...)
 	}
-	pipeErrCh := make(chan error, 1)
-	allClosed := make(chan struct{})
 
-	// produce runs the loop body in a goroutine and feeds the
-	// per-iteration stream readers into streamReaders. The first
-	// error terminates the loop. On interrupt the loop persists
-	// state and re-throws via CompositeInterrupt, which is
-	// propagated to the pipe below.
-	go func() {
-		defer close(allClosed)
-		for {
-			if subCheckID == "" {
-				subCheckID = options.checkpointBuilder(nodeKey, iteration)
-			}
-			currentJSON, jerr := json.Marshal(current)
-			if jerr != nil {
-				pipeErrCh <- fmt.Errorf("workflowx: marshal iteration %d input: %w", iteration, jerr)
-				return
-			}
+	// Run iterations synchronously before returning the output stream so any
+	// sub-workflow interrupt surfaces directly from the node to Eino's runner
+	// (which only persists a checkpoint when the node itself returns an
+	// interrupt error, not when an error is emitted later through a pipe).
+	for {
+		if subCheckID == "" {
+			subCheckID = options.checkpointBuilder(nodeKey, iteration)
+		}
+		currentJSON, jerr := json.Marshal(current)
+		if jerr != nil {
+			return nil, fmt.Errorf("workflowx: marshal iteration %d input: %w", iteration, jerr)
+		}
 
-			subCtx := withLoopBridgeState(ctx, bridgeState)
-			reader, serr := sub.Stream(subCtx, current, withSubCheckpoint(options.runOpts, subCheckID, options.enableSubCheckpoint)...)
-			if serr != nil {
-				if isInterruptError(serr) {
-					state, mErr := encodeInterruptState(ctx, options, loopSnapshot{
-						startIteration: iteration,
-						current:        currentJSON,
-						streamMode:     streamMode,
-						subCheckID:     subCheckID,
-						subCheckpoints: bridgeState.snapshot(),
-						replayChunks:   replayHistory,
-					})
-					if mErr != nil {
-						pipeErrCh <- fmt.Errorf("workflowx: encode interrupt state: %w", mErr)
-						return
-					}
-					pipeErrCh <- errors.Join(ErrLoopSubGraphInterrupted,
-						compose.CompositeInterrupt(ctx, nil, state, serr))
-					return
+		subCtx := withLoopBridgeState(ctx, bridgeState)
+		reader, serr := sub.Stream(subCtx, current, withSubCheckpoint(options.runOpts, subCheckID, options.enableSubCheckpoint)...)
+		if serr != nil {
+			if isInterruptError(serr) {
+				state, mErr := encodeInterruptState(ctx, options, loopSnapshot{
+					startIteration: iteration,
+					current:        currentJSON,
+					streamMode:     streamMode,
+					subCheckID:     subCheckID,
+					subCheckpoints: bridgeState.snapshot(),
+					replayChunks:   replayHistory,
+				})
+				if mErr != nil {
+					return nil, fmt.Errorf("workflowx: encode interrupt state: %w", mErr)
 				}
-				pipeErrCh <- fmt.Errorf("workflowx: iteration %d: %w", iteration, serr)
-				return
+				return nil, errors.Join(ErrLoopSubGraphInterrupted,
+					compose.CompositeInterrupt(ctx, nil, state, serr))
 			}
+			return nil, fmt.Errorf("workflowx: iteration %d: %w", iteration, serr)
+		}
 
-			// Materialize the iteration's stream so we can call
-			// shouldQuit on the FINAL value emitted by the
-			// sub-workflow. We also need the last value as the
-			// `next` for the next iteration.
-			collected, cerr := readAllStream(reader)
-			if cerr != nil {
-				if isInterruptError(cerr) {
-					state, mErr := encodeInterruptState(ctx, options, loopSnapshot{
-						startIteration: iteration,
-						current:        currentJSON,
-						streamMode:     streamMode,
-						subCheckID:     subCheckID,
-						subCheckpoints: bridgeState.snapshot(),
-						replayChunks:   replayHistory,
-					})
-					if mErr != nil {
-						pipeErrCh <- fmt.Errorf("workflowx: encode interrupt state: %w", mErr)
-						return
-					}
-					pipeErrCh <- errors.Join(ErrLoopSubGraphInterrupted,
-						compose.CompositeInterrupt(ctx, nil, state, cerr))
-					return
+		// Materialize the iteration's stream so we can call
+		// shouldQuit on the FINAL value emitted by the
+		// sub-workflow. We also need the last value as the
+		// `next` for the next iteration.
+		collected, cerr := readAllStream(reader)
+		if cerr != nil {
+			if isInterruptError(cerr) {
+				state, mErr := encodeInterruptState(ctx, options, loopSnapshot{
+					startIteration: iteration,
+					current:        currentJSON,
+					streamMode:     streamMode,
+					subCheckID:     subCheckID,
+					subCheckpoints: bridgeState.snapshot(),
+					replayChunks:   replayHistory,
+				})
+				if mErr != nil {
+					return nil, fmt.Errorf("workflowx: encode interrupt state: %w", mErr)
 				}
-				pipeErrCh <- cerr
-				return
+				return nil, errors.Join(ErrLoopSubGraphInterrupted,
+					compose.CompositeInterrupt(ctx, nil, state, cerr))
 			}
-			if len(collected) == 0 {
-				pipeErrCh <- fmt.Errorf("workflowx: iteration %d produced empty stream", iteration)
-				return
-			}
-			next := collected[len(collected)-1]
-			replay := collected
-			if streamMode == LoopStreamFinalOnly {
-				// Defer the decision: only the LAST
-				// iteration's stream is exposed. We
-				// accumulate all iterations here and
-				// release the last one when the loop
-				// ends. The intermediate readers are
-				// kept referenced until the loop exits
-				// to prevent premature stream close.
-				replay = collected
-			}
+			return nil, cerr
+		}
+		if len(collected) == 0 {
+			return nil, fmt.Errorf("workflowx: iteration %d produced empty stream", iteration)
+		}
+		next := collected[len(collected)-1]
 
-			if !(streamMode == LoopStreamEveryIteration && prefilledReplay && iteration == snap.startIteration) {
-				streamReaders = append(streamReaders, schema.StreamReaderFromArray(replay))
+		if streamMode == LoopStreamEveryIteration {
+			outChunks = append(outChunks, collected...)
+			encoded, eerr := encodeReplayChunks(collected)
+			if eerr != nil {
+				return nil, fmt.Errorf("workflowx: encode replay chunks: %w", eerr)
 			}
-			prefilledReplay = false
-			if streamMode == LoopStreamEveryIteration {
-				encoded, eerr := encodeReplayChunks(collected)
-				if eerr != nil {
-					pipeErrCh <- fmt.Errorf("workflowx: encode replay chunks: %w", eerr)
-					return
-				}
-				replayHistory = append(replayHistory, encoded...)
-			}
+			replayHistory = append(replayHistory, encoded...)
+		} else {
+			outChunks = collected
+		}
 
-			quit, qErr := shouldQuit(ctx, iteration, current, next)
-			if qErr != nil {
-				pipeErrCh <- fmt.Errorf("%w: iteration %d: %w", ErrLoopQuitConditionFailed, iteration, qErr)
-				return
-			}
-			if quit {
-				bridgeState.delete(subCheckID)
-				return
-			}
-			if iteration >= options.maxIterations {
-				bridgeState.delete(subCheckID)
-				if options.maxIterationsSet {
-					return
-				}
-				pipeErrCh <- fmt.Errorf("%w: %d", ErrLoopMaxIterationsExceeded, options.maxIterations)
-				return
-			}
+		quit, qErr := shouldQuit(ctx, iteration, current, next)
+		if qErr != nil {
+			return nil, fmt.Errorf("%w: iteration %d: %w", ErrLoopQuitConditionFailed, iteration, qErr)
+		}
+		if quit {
 			bridgeState.delete(subCheckID)
-			current = next
-			iteration++
-			subCheckID = ""
+			return schema.StreamReaderFromArray(outChunks), nil
 		}
-	}()
-
-	// Bridge the produce goroutine and the merged output stream.
-	outReader, outWriter := schema.Pipe[T](16)
-
-	go func() {
-		defer outWriter.Close()
-		select {
-		case <-allClosed:
-			// Produce finished; emit the iteration streams
-			// according to streamMode, then signal any error
-			// from the goroutine.
-			sendIterations(streamReaders, streamMode, outWriter)
-			// Drain any pending error. If we get an interrupt
-			// or other error from produce, surface it.
-			select {
-			case err := <-pipeErrCh:
-				if err != nil {
-					outWriter.Send(zero, err)
-				}
-			default:
+		if iteration >= options.maxIterations {
+			bridgeState.delete(subCheckID)
+			if options.maxIterationsSet {
+				return schema.StreamReaderFromArray(outChunks), nil
 			}
-		case err := <-pipeErrCh:
-			// Produce emitted an error before closing; the
-			// readers produced so far are still useful only
-			// for LoopStreamEveryIteration. We re-emit them
-			// so the resume contract is honored, then
-			// surface the error.
-			if streamMode == LoopStreamEveryIteration {
-				sendIterations(streamReaders, streamMode, outWriter)
-			}
-			outWriter.Send(zero, err)
+			return nil, fmt.Errorf("%w: %d", ErrLoopMaxIterationsExceeded, options.maxIterations)
 		}
-	}()
-
-	return outReader, nil
+		bridgeState.delete(subCheckID)
+		current = next
+		iteration++
+		subCheckID = ""
+	}
 }
 
 func wrapLoopStreamFinish[T any](ctx context.Context, reader *schema.StreamReader[T], onFinish func(context.Context, error)) *schema.StreamReader[T] {
@@ -827,36 +751,6 @@ func wrapLoopStreamFinish[T any](ctx context.Context, reader *schema.StreamReade
 		}
 	}()
 	return outReader
-}
-
-// sendIterations writes the supplied iteration readers to w. For
-// LoopStreamEveryIteration every reader is forwarded in order; for
-// LoopStreamFinalOnly only the last reader is forwarded (or none
-// if there are no readers).
-func sendIterations[T any](readers []*schema.StreamReader[T], mode LoopStreamMode, w *schema.StreamWriter[T]) {
-	if len(readers) == 0 {
-		return
-	}
-	emit := readers
-	if mode == LoopStreamFinalOnly {
-		emit = readers[len(readers)-1:]
-	}
-	for _, r := range emit {
-		for {
-			v, err := r.Recv()
-			if err != nil {
-				r.Close()
-				if errors.Is(err, io.EOF) {
-					break
-				}
-				return
-			}
-			if w.Send(v, nil) {
-				r.Close()
-				return
-			}
-		}
-	}
 }
 
 // readAllStream drains sr and returns every value emitted. The

@@ -133,22 +133,6 @@ func readAllInts(t *testing.T, sr *schema.StreamReader[int]) ([]int, error) {
 	}
 }
 
-func drainStreamUntilError(t *testing.T, sr *schema.StreamReader[int]) ([]int, error) {
-	t.Helper()
-	defer sr.Close()
-	var out []int
-	for {
-		v, err := sr.Recv()
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return out, nil
-			}
-			return out, err
-		}
-		out = append(out, v)
-	}
-}
-
 // TestIntegration_OuterVsInnerCallback_Counts asserts the P1
 // "Outer callbacks versus inner callbacks" requirement: the
 // sub-workflow sees one execution per iteration.
@@ -634,14 +618,19 @@ func TestIntegration_StreamFinalOnly_ResumeExposesOnlyFinalIteration(t *testing.
 
 	sub := compose.NewWorkflow[int, int]()
 	interrupted := false
+	completedIters := 0
 	lambda, err := compose.AnyLambda[int, int, struct{}](
 		nil,
 		func(ctx context.Context, in int, _ ...struct{}) (*schema.StreamReader[int], error) {
-			wasInterrupted, _, _ := compose.GetInterruptState[int](ctx)
+			wasInterrupted, hasState, savedIn := compose.GetInterruptState[int](ctx)
+			if wasInterrupted && hasState {
+				in = savedIn
+			}
 			if in == 10 && !wasInterrupted && !interrupted {
 				interrupted = true
 				return nil, compose.StatefulInterrupt(ctx, "stream-final-only", in)
 			}
+			completedIters++
 			return schema.StreamReaderFromArray([]int{in, in + 10}), nil
 		},
 		nil,
@@ -676,20 +665,26 @@ func TestIntegration_StreamFinalOnly_ResumeExposesOnlyFinalIteration(t *testing.
 	}
 
 	cpID := "stream-final-only"
+	_, err = compiled.Stream(ctx, 0, compose.WithCheckPointID(cpID))
+	if err == nil {
+		t.Fatal("expected compiled.Stream to return interrupt error synchronously, got nil")
+	}
+	if _, ok := compose.ExtractInterruptInfo(err); !ok {
+		t.Fatalf("expected ExtractInterruptInfo on stream interrupt error, got: %v", err)
+	}
+	if _, existed, gerr := store.Get(ctx, cpID); gerr != nil || !existed {
+		t.Fatalf("expected checkpoint %q to be persisted in store (existed=%v, err=%v)", cpID, existed, gerr)
+	}
 	sr, err := compiled.Stream(ctx, 0, compose.WithCheckPointID(cpID))
-	if err == nil {
-		_, err = drainStreamUntilError(t, sr)
-	}
-	if err == nil {
-		t.Fatal("expected interrupt error, got nil")
-	}
-	sr, err = compiled.Stream(ctx, 0, compose.WithCheckPointID(cpID))
 	if err != nil {
 		t.Fatalf("resume stream: %v", err)
 	}
 	got, err := readAllInts(t, sr)
 	if err != nil {
 		t.Fatalf("read stream: %v", err)
+	}
+	if completedIters != 2 {
+		t.Fatalf("completed iterations: got %d, want 2", completedIters)
 	}
 	want := []int{10, 20}
 	if len(got) != len(want) {
@@ -703,23 +698,28 @@ func TestIntegration_StreamFinalOnly_ResumeExposesOnlyFinalIteration(t *testing.
 }
 
 // TestIntegration_StreamEveryIteration_ResumeFromFirstUnpublishedIteration
-// asserts the documented replay contract for EveryIteration mode:
-// fully published iterations are not replayed, while the interrupted
-// iteration is replayed from its start.
+// asserts the replay contract for EveryIteration mode: previously completed
+// iterations are replayed from checkpoint history, and the resumed iteration's
+// own output is preserved rather than dropped.
 func TestIntegration_StreamEveryIteration_ResumeFromFirstUnpublishedIteration(t *testing.T) {
 	ctx := t.Context()
 	store := newInMemoryStore()
 
 	sub := compose.NewWorkflow[int, int]()
 	interrupted := false
+	completedIters := 0
 	lambda, err := compose.AnyLambda[int, int, struct{}](
 		nil,
 		func(ctx context.Context, in int, _ ...struct{}) (*schema.StreamReader[int], error) {
-			wasInterrupted, _, _ := compose.GetInterruptState[int](ctx)
+			wasInterrupted, hasState, savedIn := compose.GetInterruptState[int](ctx)
+			if wasInterrupted && hasState {
+				in = savedIn
+			}
 			if in == 10 && !wasInterrupted && !interrupted {
 				interrupted = true
 				return nil, compose.StatefulInterrupt(ctx, "stream-every-iteration", in)
 			}
+			completedIters++
 			return schema.StreamReaderFromArray([]int{in, in + 10}), nil
 		},
 		nil,
@@ -754,14 +754,17 @@ func TestIntegration_StreamEveryIteration_ResumeFromFirstUnpublishedIteration(t 
 	}
 
 	cpID := "stream-every-iteration"
+	_, err = compiled.Stream(ctx, 0, compose.WithCheckPointID(cpID))
+	if err == nil {
+		t.Fatal("expected compiled.Stream to return interrupt error synchronously, got nil")
+	}
+	if _, ok := compose.ExtractInterruptInfo(err); !ok {
+		t.Fatalf("expected ExtractInterruptInfo on stream interrupt error, got: %v", err)
+	}
+	if _, existed, gerr := store.Get(ctx, cpID); gerr != nil || !existed {
+		t.Fatalf("expected checkpoint %q to be persisted in store (existed=%v, err=%v)", cpID, existed, gerr)
+	}
 	sr, err := compiled.Stream(ctx, 0, compose.WithCheckPointID(cpID))
-	if err == nil {
-		_, err = drainStreamUntilError(t, sr)
-	}
-	if err == nil {
-		t.Fatal("expected interrupt error, got nil")
-	}
-	sr, err = compiled.Stream(ctx, 0, compose.WithCheckPointID(cpID))
 	if err != nil {
 		t.Fatalf("resume stream: %v", err)
 	}
@@ -769,7 +772,99 @@ func TestIntegration_StreamEveryIteration_ResumeFromFirstUnpublishedIteration(t 
 	if err != nil {
 		t.Fatalf("read stream: %v", err)
 	}
+	if completedIters != 2 {
+		t.Fatalf("completed iterations: got %d, want 2", completedIters)
+	}
 	want := []int{0, 10, 10, 20}
+	if len(got) != len(want) {
+		t.Fatalf("chunks: got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("chunks[%d]: got %d, want %d", i, got[i], want[i])
+		}
+	}
+}
+
+// TestIntegration_StreamEveryIteration_ResumePreservesInterruptedAndSubsequentIterations
+// verifies that when iteration 2 interrupts and resumes before iteration 3
+// finishes, the resumed stream includes all three iterations in order
+// (replayed iteration 1 + resumed iteration 2 + subsequent iteration 3).
+func TestIntegration_StreamEveryIteration_ResumePreservesInterruptedAndSubsequentIterations(t *testing.T) {
+	ctx := t.Context()
+	store := newInMemoryStore()
+
+	sub := compose.NewWorkflow[int, int]()
+	interrupted := false
+	completedIters := 0
+	lambda, err := compose.AnyLambda[int, int, struct{}](
+		nil,
+		func(ctx context.Context, in int, _ ...struct{}) (*schema.StreamReader[int], error) {
+			wasInterrupted, hasState, savedIn := compose.GetInterruptState[int](ctx)
+			if wasInterrupted && hasState {
+				in = savedIn
+			}
+			if in == 10 && !wasInterrupted && !interrupted {
+				interrupted = true
+				return nil, compose.StatefulInterrupt(ctx, "stream-every-iteration-3", in)
+			}
+			completedIters++
+			return schema.StreamReaderFromArray([]int{in, in + 10}), nil
+		},
+		nil,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("AnyLambda: %v", err)
+	}
+	node := sub.AddLambdaNode("stream", lambda)
+	node.AddInput(compose.START)
+	sub.End().AddInput("stream")
+
+	shouldQuit := func(_ context.Context, _, _, next int) (bool, error) {
+		return next >= 30, nil
+	}
+	outer := compose.NewWorkflow[int, int]()
+	loopNode, err := AddLoopNode(ctx, outer, "loop", sub, shouldQuit,
+		WithLoopStream(LoopStreamEveryIteration),
+		WithLoopMaxIterations(5),
+		WithLoopCheckpointIDBuilder(func(_ string, iter int) string {
+			return "stream-every-iteration-3:" + itoa(iter)
+		}),
+	)
+	if err != nil {
+		t.Fatalf("AddLoopNode: %v", err)
+	}
+	loopNode.AddInput(compose.START)
+	outer.End().AddInput("loop")
+	compiled, err := outer.Compile(ctx, compose.WithCheckPointStore(store))
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+
+	cpID := "stream-every-iteration-3"
+	_, err = compiled.Stream(ctx, 0, compose.WithCheckPointID(cpID))
+	if err == nil {
+		t.Fatal("expected compiled.Stream to return interrupt error synchronously, got nil")
+	}
+	if _, ok := compose.ExtractInterruptInfo(err); !ok {
+		t.Fatalf("expected ExtractInterruptInfo on stream interrupt error, got: %v", err)
+	}
+	if _, existed, gerr := store.Get(ctx, cpID); gerr != nil || !existed {
+		t.Fatalf("expected checkpoint %q to be persisted in store (existed=%v, err=%v)", cpID, existed, gerr)
+	}
+	sr, err := compiled.Stream(ctx, 0, compose.WithCheckPointID(cpID))
+	if err != nil {
+		t.Fatalf("resume stream: %v", err)
+	}
+	got, err := readAllInts(t, sr)
+	if err != nil {
+		t.Fatalf("read stream: %v", err)
+	}
+	if completedIters != 3 {
+		t.Fatalf("completed iterations: got %d, want 3", completedIters)
+	}
+	want := []int{0, 10, 10, 20, 20, 30}
 	if len(got) != len(want) {
 		t.Fatalf("chunks: got %v, want %v", got, want)
 	}
