@@ -759,6 +759,53 @@ func TestSalesforceRecordToTextDeterministic(t *testing.T) {
 	}
 }
 
+func TestSalesforceConnectorOpenSyncRendersPlainNumbers(t *testing.T) {
+	connector := newSalesforceFixtureConnector()
+	connector.doJSON = func(ctx context.Context, apiURL string, out any) error {
+		body := `{"fields":[{"name":"Id","type":"id"}]}`
+		if strings.Contains(apiURL, "/query?") {
+			body = `{"done":true,"records":[{
+				"Id":"0015g00000Example1",
+				"Amount":2500000.0,
+				"AnnualRevenue":1000000,
+				"Exponent__c":3.5E8,
+				"ExternalNumber__c":123456789012345678,
+				"Price__c":1234567890123456.78,
+				"Rate__c":1.5E-7,
+				"Refund__c":-1.25E7,
+				"Zero__c":0.0,
+				"Nested__r":{"Total__c":2.5E7,"Lines__c":[1.0E-7]}
+			}]}`
+		}
+		return json.Unmarshal([]byte(body), out)
+	}
+	session, err := connector.OpenSync(context.Background(), SyncRequest{})
+	if err != nil {
+		t.Fatalf("OpenSync: %v", err)
+	}
+	defer session.Close()
+	batch, err := session.NextBatch(context.Background())
+	if err != nil {
+		t.Fatalf("NextBatch: %v", err)
+	}
+	want := strings.Join([]string{
+		"Salesforce Account",
+		"Amount: 2500000",
+		"AnnualRevenue: 1000000",
+		"Exponent__c: 350000000",
+		"ExternalNumber__c: 123456789012345678",
+		"Id: 0015g00000Example1",
+		`Nested__r: {"Lines__c":[0.0000001],"Total__c":25000000}`,
+		"Price__c: 1234567890123456.78",
+		"Rate__c: 0.00000015",
+		"Refund__c: -12500000",
+		"Zero__c: 0",
+	}, "\n")
+	if got := string(batch.Documents[0].Blob); got != want {
+		t.Fatalf("record text =\n%s\nwant\n%s", got, want)
+	}
+}
+
 func TestParseSalesforceTime(t *testing.T) {
 	cases := []string{
 		"2026-01-03T00:00:00.000+0000",
