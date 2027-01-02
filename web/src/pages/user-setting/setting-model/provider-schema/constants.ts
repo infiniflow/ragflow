@@ -76,6 +76,7 @@ export const LIST_MODEL_PROVIDERS = new Set<string>([
   LLMFactory.Airub,
   LLMFactory.Flatkey,
   LLMFactory.BeatAPI,
+  LLMFactory.HIPS,
 
   // LLMFactory.HuggingFace,
   // LLMFactory.GoogleCloud,
