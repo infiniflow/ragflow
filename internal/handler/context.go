@@ -107,7 +107,7 @@ func decodeContextArguments(c *gin.Context, pathParams []string) (map[string]any
 			return nil, &contextapi.Error{Status: http.StatusBadRequest, Code: common.CodeArgumentError, Message: "read request body: " + err.Error()}
 		}
 		if len(strings.TrimSpace(string(body))) > 0 {
-			if err := json.Unmarshal(body, &args); err != nil {
+			if err := json.Unmarshal(body, &args); err != nil || args == nil {
 				return nil, &contextapi.Error{Status: http.StatusBadRequest, Code: common.CodeArgumentError, Message: "request body must be a JSON object"}
 			}
 		}
