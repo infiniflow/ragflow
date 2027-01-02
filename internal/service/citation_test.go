@@ -345,6 +345,15 @@ func TestCosineSimMatrix(t *testing.T) {
 	}
 }
 
+func TestCosineSimMatrixChunkNorms(t *testing.T) {
+	a := [][]float64{{0, 0}, {3, 0}, {0, -2}}
+	b := [][]float64{{3, 4}, nil, {0, 2}, {4}}
+	want := [][]float64{{0, 0, 0, 0}, {0.6, 0, 0, 1}, {-0.8, 0, -1, 0}}
+	if got := cosineSimMatrix(a, b); !reflect.DeepEqual(got, want) {
+		t.Fatalf("cosineSimMatrix() = %v, want %v", got, want)
+	}
+}
+
 func TestFindCitations(t *testing.T) {
 	// Sentence 0 is very similar to chunk 0.
 	// Sentence 1 is similar to chunk 1.
