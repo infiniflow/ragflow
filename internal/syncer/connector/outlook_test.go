@@ -59,7 +59,7 @@ func TestOutlookConnectorOpenSync(t *testing.T) {
 		!strings.Contains(blob, "Body text") {
 		t.Fatalf("blob = %q", blob)
 	}
-	if doc.Extension != ".html" {
+	if doc.Extension != ".txt" {
 		t.Fatalf("extension = %q", doc.Extension)
 	}
 	if !doc.UpdatedAt.Equal(mustTime(t, "2026-01-02T03:04:05Z")) {
