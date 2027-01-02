@@ -16,7 +16,10 @@
 
 package utility
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestTSVDocumentType(t *testing.T) {
 	const name = "questions.TSV"
@@ -72,6 +75,24 @@ func TestFilenameTypeTIFF(t *testing.T) {
 		}
 		if got := GetFileType(tc.name); got != tc.want {
 			t.Errorf("GetFileType(%q) = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestFilenameTypeAudio verifies that the upload gate admits every audio
+// extension GetFileType dispatches to the audio parser.
+func TestFilenameTypeAudio(t *testing.T) {
+	for _, ext := range []string{
+		"da", "wave", "wav", "mp3", "m4a", "aac", "flac", "ogg",
+		"aiff", "au", "midi", "wma", "ape", "alac", "wv", "opus",
+	} {
+		for _, name := range []string{"song." + ext, "SONG." + strings.ToUpper(ext), "path/to/song." + ext} {
+			if got := FilenameType(name); got != FileTypeAURAL {
+				t.Errorf("FilenameType(%q) = %q, want %q", name, got, FileTypeAURAL)
+			}
+			if got := GetFileType(name); got != FileTypeAURAL {
+				t.Errorf("GetFileType(%q) = %q, want %q", name, got, FileTypeAURAL)
+			}
 		}
 	}
 }
