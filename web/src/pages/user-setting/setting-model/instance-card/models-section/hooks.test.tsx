@@ -504,6 +504,13 @@ describe('API-key-gated model listing (SystemOne / RAGcon)', () => {
       );
 
       // base_url alone must not trigger the fetch — the key gate still applies.
+      // The listing starts on an animation frame, so let one pass first.
+      await act(
+        () =>
+          new Promise<void>((resolve) =>
+            requestAnimationFrame(() => resolve()),
+          ),
+      );
       expect(mockListProviderModels).not.toHaveBeenCalled();
 
       apiKey = 'draft-key';
