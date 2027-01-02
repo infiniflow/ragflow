@@ -349,7 +349,7 @@ func TestMigrateIngestionParserConfigsBatches(t *testing.T) {
 			}
 		}
 	}
-	if got := ingestionConfigVersion(t, db); got != ingestionParserConfigTargetVersion {
+	if got := databaseVersion(t, db); got != ingestionParserConfigTargetVersion {
 		t.Fatalf("version=%s", got)
 	}
 }
@@ -412,7 +412,7 @@ func TestMigrateIngestionParserConfigsMistralOCR(t *testing.T) {
 			t.Fatalf("%s: got %v, want %v", table, got, want)
 		}
 	}
-	if got := ingestionConfigVersion(t, db); got != ingestionParserConfigTargetVersion {
+	if got := databaseVersion(t, db); got != ingestionParserConfigTargetVersion {
 		t.Fatalf("version=%s, want %s", got, ingestionParserConfigTargetVersion)
 	}
 }
@@ -502,21 +502,8 @@ func TestMigrateIngestionParserConfigsSkipsInvalidRows(t *testing.T) {
 			if len(entries) != 1 || entries[0].Level != zap.DebugLevel || !strings.Contains(fmt.Sprint(entries[0].ContextMap()["error"]), tc.reason) {
 				t.Errorf("expected a debug log for knowledgebase.b containing %q, got %v", tc.reason, entries)
 			}
-			// A row that could not be converted leaves this step's version unset so
-			// the next start retries it; the step must not claim completion.
-			if got := ingestionConfigVersion(t, db); got != "" {
-				t.Errorf("version = %q; want it unset after a skipped row", got)
-			}
-			warnings := logs.FilterLevelExact(zap.WarnLevel).All()
-			if len(warnings) != 1 {
-				t.Fatalf("warnings = %d; want one warning naming the unconverted row", len(warnings))
-			}
-			fields := warnings[0].ContextMap()
-			if got, want := fields["rows"], int64(1); got != want {
-				t.Errorf("rows = %v; want %v", got, want)
-			}
-			if got := fmt.Sprint(fields["row_ids"]); !strings.Contains(got, "b") {
-				t.Errorf("row_ids = %q; want it to name row b", got)
+			if got := databaseVersion(t, db); got != ingestionParserConfigTargetVersion {
+				t.Errorf("version = %q; want %q", got, ingestionParserConfigTargetVersion)
 			}
 		})
 	}
@@ -571,7 +558,7 @@ func TestMigrateIngestionParserConfigsRetiresMalformedMinerUControlsWithoutPDF(t
 			}
 		}
 	}
-	if got := ingestionConfigVersion(t, db); got != ingestionParserConfigTargetVersion {
+	if got := databaseVersion(t, db); got != ingestionParserConfigTargetVersion {
 		t.Fatalf("migration version=%q; want %q", got, ingestionParserConfigTargetVersion)
 	}
 	if err := migrateIngestionParserConfigs(t.Context(), db); err != nil {
@@ -584,35 +571,17 @@ func TestMigrateIngestionParserConfigsRetiresMalformedMinerUControlsWithoutPDF(t
 
 func TestMigrateIngestionParserConfigsVersionAndEmptyRows(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
 		version string
-		shared  string
 		skip    bool
 	}{
-		{"no marker", "", "", false},
-		{"python 0.27.2", "v0.27.2", "", false},
-		{"rc1", "v1.0.0-rc1", "", false},
-		// dev1 covered the dataset cleanup only, so a database sitting on it still
-		// needs the conversion; dev2 is the version that records both.
-		{"rc2 dev1", "v1.0.0-rc2.dev1", "", false},
-		{"rc2 dev2", "v1.0.0-rc2.dev2", "", true},
-		{"target", ingestionParserConfigTargetVersion, "", true},
-		{"release", "v1.0.0", "", true},
-		// Later steps in the chain leave the shared marker at v1.0.0-rc3.dev6, so a
-		// database that has started the API since they landed sits there with its
-		// parser configs still unconverted. The gate reads this step's own marker,
-		// so the conversion still runs on those databases.
-		{"shared rc3 dev6, no own marker", "", "v1.0.0-rc3.dev6", false},
-		{"shared rc3 dev6, own marker dev1", "v1.0.0-rc2.dev1", "v1.0.0-rc3.dev6", false},
-		{"shared rc3 dev6, own marker at target", ingestionParserConfigTargetVersion, "v1.0.0-rc3.dev6", true},
+		{"", false}, {"v0.27.2", false}, {"v1.0.0-rc1", false},
+		{"v1.0.0-rc2.dev2", true},
+		{ingestionParserConfigTargetVersion, true}, {"v1.0.0", true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(tc.version, func(t *testing.T) {
 			db := openIngestionMigrationDB(t)
 			if tc.version != "" {
-				writeIngestionConfigVersion(t, db, tc.version)
-			}
-			if tc.shared != "" {
-				writeDatabaseVersion(t, db, tc.shared)
+				writeDatabaseVersion(t, db, tc.version)
 			}
 			untouched := []string{``, `null`, `{}`, `{"Parser:HipSignsRhyme":{"pdf":{"parse_method":"somark"}}}`, `{"Extractor:AutoExtractDefault":{"metadata":{"enabled":false}}}`}
 			for i, raw := range untouched {
@@ -639,32 +608,10 @@ func TestMigrateIngestionParserConfigsVersionAndEmptyRows(t *testing.T) {
 			if tc.skip {
 				wantVersion = tc.version
 			}
-			if got := ingestionConfigVersion(t, db); got != wantVersion {
-				t.Fatalf("ingestion config version=%q; want %q", got, wantVersion)
-			}
-			// The step must leave the shared database version alone. The tenant
-			// max-tokens backfill runs next and is gated on the same v1.0.0-rc2.dev2,
-			// so advancing the shared marker here would make it skip itself.
-			if got := databaseVersion(t, db); got != tc.shared {
-				t.Fatalf("shared database version=%q; want %q", got, tc.shared)
+			if databaseVersion(t, db) != wantVersion {
+				t.Fatal("unexpected version")
 			}
 		})
-	}
-}
-
-func ingestionConfigVersion(t *testing.T, db *gorm.DB) string {
-	t.Helper()
-	version, err := getDatabaseMigrationVersion(t.Context(), db, ingestionParserConfigVersionMarker)
-	if err != nil {
-		t.Fatalf("failed to read ingestion config version: %v", err)
-	}
-	return version
-}
-
-func writeIngestionConfigVersion(t *testing.T, db *gorm.DB, version string) {
-	t.Helper()
-	if err := setDatabaseMigrationVersionForMarker(t.Context(), db, ingestionParserConfigVersionMarker, version); err != nil {
-		t.Fatalf("failed to write ingestion config version %s: %v", version, err)
 	}
 }
 
@@ -852,9 +799,6 @@ func TestMigrateIngestionParserConfigsCleansDatasetAfterConversionError(t *testi
 	if want := decodeIngestionConfig(t, raw); !reflect.DeepEqual(document, want) {
 		t.Fatalf("document config = %v, want %v", document, want)
 	}
-	if got := ingestionConfigVersion(t, db); got != "" {
-		t.Fatalf("version = %q; want it unset while rows remain unconverted", got)
-	}
 }
 
 func TestMigrateIngestionParserConfigsUpdateError(t *testing.T) {
@@ -895,10 +839,7 @@ func TestMigrateIngestionParserConfigsUpdateError(t *testing.T) {
 				}
 			}
 			if got := databaseVersion(t, db); got != "" {
-				t.Fatalf("failed migration advanced the shared version to %q", got)
-			}
-			if got := ingestionConfigVersion(t, db); got != "" {
-				t.Fatalf("failed migration advanced the ingestion config version to %q", got)
+				t.Fatalf("failed migration advanced version to %q", got)
 			}
 		})
 	}

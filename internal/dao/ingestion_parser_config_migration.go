@@ -39,18 +39,8 @@ import (
 	"ragflow/internal/utility"
 )
 
-// ingestionParserConfigVersionMarker records this step on its own. The shared
-// database version cannot gate it: later steps in the chain move that marker far
-// past any version this step could claim (v1.0.0-rc3.dev6 today). A database
-// that recorded v1.0.0-rc2.dev1 when this step only covered the dataset cleanup
-// has been past that version ever since, so gating on the shared marker would
-// skip the conversion forever.
-const ingestionParserConfigVersionMarker = "mysql_migration.ingestion_parser_config.version"
-
-// ingestionParserConfigTargetVersion records both the flat-key conversion and
-// the dataset cleanup under ingestionParserConfigVersionMarker. Both passes are
-// idempotent, so re-running the cleanup here is harmless.
-const ingestionParserConfigTargetVersion = "v1.0.0-rc2.dev2"
+// This version records both the flat-key conversion and the dataset cleanup.
+const ingestionParserConfigTargetVersion = "v1.0.0-rc2.dev1"
 
 // Python v0.27.2 stored component settings at the parser_config root. Convert
 // them to Go's component-scoped shape before the API discards unscoped keys.
@@ -263,12 +253,8 @@ type ingestionConfigConversion struct {
 const ingestionConfigUpdateBatchBytes = 512 * 1024
 const ingestionConfigCacheBytes = 16 * 1024 * 1024
 
-// ingestionConfigRowIDLogLimit bounds how many unconverted row IDs one warning
-// line carries.
-const ingestionConfigRowIDLogLimit = 20
-
 func migrateIngestionParserConfigs(ctx context.Context, db *gorm.DB) error {
-	version, err := getDatabaseMigrationVersion(ctx, db, ingestionParserConfigVersionMarker)
+	version, err := GetDatabaseMigrationVersion(ctx, db)
 	if err != nil {
 		return err
 	}
@@ -276,7 +262,6 @@ func migrateIngestionParserConfigs(ctx context.Context, db *gorm.DB) error {
 		return nil
 	}
 	found := false
-	var skipped []string
 	for _, target := range []struct {
 		table string
 		model any
@@ -287,37 +272,24 @@ func migrateIngestionParserConfigs(ctx context.Context, db *gorm.DB) error {
 			continue
 		}
 		found = true
-		count, skippedRows, err := migrateIngestionParserConfigRows(ctx, db, target.model, target.table, false)
+		count, _, err := migrateIngestionParserConfigRows(ctx, db, target.model, target.table, false)
 		if err != nil {
 			return fmt.Errorf("migrate %s parser configs: %w", target.table, err)
 		}
-		skipped = append(skipped, skippedRows...)
 		common.Info("Migrated Python parser configs", zap.String("table", target.table),
 			zap.String("version", ingestionParserConfigTargetVersion), zap.Int("rows", count))
 	}
 	if !found {
 		return nil
 	}
-	if len(skipped) > 0 {
-		// A row this step could not convert stays as it is, so the version must
-		// not be recorded: the next start retries the whole pass, which is
-		// idempotent for the rows that already converted. Startup is not failed
-		// over it, so a row that stays malformed is retried on every start.
-		sample := skipped
-		if len(sample) > ingestionConfigRowIDLogLimit {
-			sample = sample[:ingestionConfigRowIDLogLimit]
-		}
-		common.Warn("Ingestion parser config conversion left rows unconverted; version not recorded so the next start retries",
-			zap.Int("rows", len(skipped)),
-			zap.Int("row_ids_shown", len(sample)),
-			zap.Strings("row_ids", sample))
-		return nil
-	}
-	return setDatabaseMigrationVersionForMarker(ctx, db, ingestionParserConfigVersionMarker, ingestionParserConfigTargetVersion)
+	return setDatabaseMigrationVersion(ctx, db, ingestionParserConfigTargetVersion)
 }
 
 // migrateIngestionParserConfigRows converts flat keys and removes retired
 // dataset sections in the initial pass. The later pass also normalizes nodes.
+// It returns the number of converted rows and the ids of the rows it could not
+// convert, so a caller that must not record completion over an unconverted row
+// can see them.
 func migrateIngestionParserConfigRows(ctx context.Context, db *gorm.DB, model any, table string, normalizeNodes bool) (int, []string, error) {
 	cleanDatasetConfig := table == "knowledgebase" && !normalizeNodes
 	count := 0

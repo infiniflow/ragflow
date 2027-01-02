@@ -36,6 +36,10 @@ import (
 // version-gated migration instead of moving the shared marker past them.
 const ingestionLegacyConfigTargetVersion = "v1.0.0.2"
 
+// ingestionConfigRowIDLogLimit bounds how many unconverted row IDs one warning
+// line carries.
+const ingestionConfigRowIDLogLimit = 20
+
 // migrateIngestionLegacyConfigs normalizes ingestion component params that were
 // stored by Python or by early Go builds. It covers both the top-level flat
 // keys (including rows a previous cleanup-only marker skipped) and the legacy
@@ -43,7 +47,11 @@ const ingestionLegacyConfigTargetVersion = "v1.0.0.2"
 // are normalized in user_canvas and user_canvas_version because those rows, not
 // the parser_config snapshot, are the source of truth for custom pipelines.
 // Parser config and canvas rows that cannot be parsed or normalized are logged
-// and skipped.
+// and skipped. A knowledgebase or document row that stays unconverted keeps the
+// Python shape the Go API cannot read, so the step does not record completion
+// while any remain: the next start retries, which is idempotent for the rows
+// that already converted. Canvas rows are user-authored and never hold the
+// version back.
 func migrateIngestionLegacyConfigs(ctx context.Context, db *gorm.DB) error {
 	version, err := GetDatabaseMigrationVersion(ctx, db)
 	if err != nil {
@@ -54,6 +62,7 @@ func migrateIngestionLegacyConfigs(ctx context.Context, db *gorm.DB) error {
 	}
 
 	found := false
+	var skipped []string
 	for _, target := range []struct {
 		table string
 		model any
@@ -65,10 +74,11 @@ func migrateIngestionLegacyConfigs(ctx context.Context, db *gorm.DB) error {
 			continue
 		}
 		found = true
-		count, _, err := migrateIngestionParserConfigRows(ctx, db, target.model, target.table, true)
+		count, skippedRows, err := migrateIngestionParserConfigRows(ctx, db, target.model, target.table, true)
 		if err != nil {
 			return fmt.Errorf("migrate %s legacy ingestion config: %w", target.table, err)
 		}
+		skipped = append(skipped, skippedRows...)
 		common.Info("Normalized legacy ingestion parser configs",
 			zap.String("table", target.table),
 			zap.String("version", ingestionLegacyConfigTargetVersion),
@@ -95,6 +105,21 @@ func migrateIngestionLegacyConfigs(ctx context.Context, db *gorm.DB) error {
 			zap.Int("rows", count))
 	}
 	if !found {
+		return nil
+	}
+	if len(skipped) > 0 {
+		// These rows still carry the Python shape the Go API cannot read, so
+		// completion must not be recorded: the next start retries the pass, which
+		// is idempotent for the rows that already converted. Startup is not failed
+		// over it, so a row that stays malformed is retried on every start.
+		sample := skipped
+		if len(sample) > ingestionConfigRowIDLogLimit {
+			sample = sample[:ingestionConfigRowIDLogLimit]
+		}
+		common.Warn("Legacy ingestion config normalization left rows unconverted; version not recorded so the next start retries",
+			zap.Int("rows", len(skipped)),
+			zap.Int("row_ids_shown", len(sample)),
+			zap.Strings("row_ids", sample))
 		return nil
 	}
 	return setDatabaseMigrationVersion(ctx, db, ingestionLegacyConfigTargetVersion)

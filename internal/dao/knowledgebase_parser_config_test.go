@@ -94,7 +94,7 @@ func TestMigrateKnowledgebaseParserConfigDropsRaptorAndGraphrag(t *testing.T) {
 	if got := config["layout_recognize"]; got != "DeepDOC" {
 		t.Fatalf("layout_recognize = %v, want DeepDOC", got)
 	}
-	if got := ingestionConfigVersion(t, db); got != ingestionParserConfigTargetVersion {
+	if got := databaseVersion(t, db); got != ingestionParserConfigTargetVersion {
 		t.Fatalf("database version = %q, want %q", got, ingestionParserConfigTargetVersion)
 	}
 }
@@ -112,7 +112,7 @@ func TestMigrateKnowledgebaseParserConfigKeepsCleanConfig(t *testing.T) {
 	if len(config) != 2 || config["llm_id"] != "model" {
 		t.Fatalf("clean config changed: %#v", config)
 	}
-	if got := ingestionConfigVersion(t, db); got != ingestionParserConfigTargetVersion {
+	if got := databaseVersion(t, db); got != ingestionParserConfigTargetVersion {
 		t.Fatalf("database version = %q, want %q", got, ingestionParserConfigTargetVersion)
 	}
 }
@@ -120,7 +120,7 @@ func TestMigrateKnowledgebaseParserConfigKeepsCleanConfig(t *testing.T) {
 func TestMigrateKnowledgebaseParserConfigSkipsMigratedDatabase(t *testing.T) {
 	db := setupKnowledgebaseParserConfigDB(t)
 	insertKnowledgebase(t, db, "kb1", legacyParserConfig)
-	writeIngestionConfigVersion(t, db, ingestionParserConfigTargetVersion)
+	writeDatabaseVersion(t, db, ingestionParserConfigTargetVersion)
 
 	if err := migrateIngestionParserConfigs(t.Context(), db); err != nil {
 		t.Fatalf("migrateIngestionParserConfigs: %v", err)
@@ -153,10 +153,8 @@ func TestMigrateKnowledgebaseParserConfigToleratesMalformedPayload(t *testing.T)
 	if _, ok := config["graphrag"]; ok {
 		t.Fatalf("graphrag survived the migration: %#v", config)
 	}
-	// kb1 could not be parsed, so the step leaves its own version unset and the
-	// next start retries rather than recording completion over an unconverted row.
-	if got := ingestionConfigVersion(t, db); got != "" {
-		t.Fatalf("version = %q, want it unset while a payload stays unconverted", got)
+	if got := databaseVersion(t, db); got != ingestionParserConfigTargetVersion {
+		t.Fatalf("database version = %q, want %q", got, ingestionParserConfigTargetVersion)
 	}
 }
 
@@ -172,7 +170,7 @@ func TestMigrateKnowledgebaseParserConfigWithoutTable(t *testing.T) {
 	if err := migrateIngestionParserConfigs(t.Context(), db); err != nil {
 		t.Fatalf("migrateIngestionParserConfigs: %v", err)
 	}
-	if got := ingestionConfigVersion(t, db); got != "" {
-		t.Fatalf("ingestion config version = %q, want it left unset", got)
+	if got := databaseVersion(t, db); got != "" {
+		t.Fatalf("database version = %q, want it left unset", got)
 	}
 }

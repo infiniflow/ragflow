@@ -19,9 +19,14 @@ package dao
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 	"gorm.io/gorm"
+
+	"ragflow/internal/common"
 )
 
 func readLegacyParserConfig(t *testing.T, db *gorm.DB, table, id string) map[string]any {
@@ -550,6 +555,10 @@ func TestMigrateIngestionLegacyConfigsSkipsMalformedParserConfig(t *testing.T) {
 		{"title rules", `{"TitleChunker:X":{"rules":"bad"},"chunk_token_num":128}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			core, logs := observer.New(zap.DebugLevel)
+			previous := common.Logger
+			common.Logger = zap.New(core)
+			t.Cleanup(func() { common.Logger = previous })
 			db := openIngestionMigrationDB(t)
 			writeDatabaseVersion(t, db, "v1.0.0.1")
 			insertIngestionConfig(t, db, "document", "bad", "general", tc.raw)
@@ -564,8 +573,20 @@ func TestMigrateIngestionLegacyConfigsSkipsMalformedParserConfig(t *testing.T) {
 			if got := readLegacyParserConfig(t, db, "document", "good"); !reflect.DeepEqual(got, want) {
 				t.Errorf("valid parser config = %v; want %v", got, want)
 			}
-			if got := databaseVersion(t, db); got != ingestionLegacyConfigTargetVersion {
-				t.Errorf("version = %q; want %q", got, ingestionLegacyConfigTargetVersion)
+			// "bad" keeps its Python shape, so the step must not claim completion.
+			if got := databaseVersion(t, db); got != "v1.0.0.1" {
+				t.Errorf("version = %q; want the pre-migration version while a row stays unconverted", got)
+			}
+			warnings := logs.FilterLevelExact(zap.WarnLevel).All()
+			if len(warnings) != 1 {
+				t.Fatalf("warnings = %d; want one warning naming the unconverted row", len(warnings))
+			}
+			fields := warnings[0].ContextMap()
+			if got, want := fields["rows"], int64(1); got != want {
+				t.Errorf("rows = %v; want %v", got, want)
+			}
+			if got := fmt.Sprint(fields["row_ids"]); !strings.Contains(got, "bad") {
+				t.Errorf("row_ids = %q; want it to name row bad", got)
 			}
 		})
 	}

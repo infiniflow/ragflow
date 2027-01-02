@@ -46,14 +46,9 @@ type legacyTenantLLMSchema struct {
 
 func (legacyTenantLLMSchema) TableName() string { return "tenant_llm" }
 
-// TestTenantModelMaxTokensMigrationVersionFollowsParserConfig pins the reason the
-// parser-config conversion records under its own marker. Both steps used to share
-// mysql_migration.database.version, and the conversion runs first, so a conversion
-// that advanced the shared marker to its own target silenced the max-token
-// backfill. Keeping the markers distinct is what stops that.
 func TestTenantModelMaxTokensMigrationVersionFollowsParserConfig(t *testing.T) {
-	if ingestionParserConfigVersionMarker == migrationDBVersionMarker {
-		t.Fatalf("parser-config conversion must record under its own marker, not %q", migrationDBVersionMarker)
+	if compareMigrationVersion(ingestionParserConfigTargetVersion, tenantModelMaxTokensTargetVersion) >= 0 {
+		t.Fatalf("parser-config migration version %q must precede max_tokens version %q", ingestionParserConfigTargetVersion, tenantModelMaxTokensTargetVersion)
 	}
 }
 
@@ -203,7 +198,7 @@ func TestMigrateTenantModelMaxTokensBackfillsOnlyMissingValues(t *testing.T) {
 	if err := setDatabaseMigrationVersion(t.Context(), db, tenantModelMaxTokensPreviousSharedVersion); err != nil {
 		t.Fatalf("failed to set prior shared migration version: %v", err)
 	}
-	if err := setDatabaseMigrationVersionForMarker(t.Context(), db, ingestionParserConfigVersionMarker, ingestionParserConfigTargetVersion); err != nil {
+	if err := setDatabaseMigrationVersion(t.Context(), db, ingestionParserConfigTargetVersion); err != nil {
 		t.Fatalf("failed to set parser-config migration version: %v", err)
 	}
 
