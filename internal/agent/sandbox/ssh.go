@@ -710,16 +710,17 @@ func (p *SSHProvider) remoteReadFile(ctx context.Context, client *ssh.Client, re
 }
 
 // remoteListDir lists a remote directory's direct children sorted lexically by
-// name. The format is `path<TAB>size<TAB>type` per line, where `type` is GNU
+// name. The format is `size<TAB>type<TAB>path` per line, where `type` is GNU
 // find's `%y` file-type code (`f` regular file, `d` directory, `l` symlink,
-// etc.). We use `find` rather than `ls -la` because its output is unambiguous
-// across distros (no header rows).
+// etc.). Putting `path` last keeps `SplitN(..., "\t", 3)` intact even when a
+// filename contains literal tab characters. We use `find` rather than `ls -la`
+// because its output is unambiguous across distros (no header rows).
 func (p *SSHProvider) remoteListDir(ctx context.Context, client *ssh.Client, remotePath string) ([]remoteEntry, error) {
 	// -mindepth 1 / -maxdepth 1: only direct children, not the dir itself.
 	// %y emits the entry's POSIX file type without following symlinks (unlike
 	// %m, which prints only permission bits and omits S_IFMT).
 	cmd := fmt.Sprintf(
-		"find %s -mindepth 1 -maxdepth 1 -printf '%%p\\t%%s\\t%%y\\n'",
+		"find %s -mindepth 1 -maxdepth 1 -printf '%%s\\t%%y\\t%%p\\n'",
 		shq(remotePath),
 	)
 	stdout, stderr, exitCode, err := p.runRemoteCommand(ctx, client, cmd, p.timeout, p.maxOutputBytes)
@@ -736,7 +737,8 @@ func (p *SSHProvider) remoteListDir(ctx context.Context, client *ssh.Client, rem
 	}
 	prefix := strings.TrimRight(remotePath, "/") + "/"
 	var out []remoteEntry
-	for _, line := range strings.Split(strings.TrimSpace(stdout), "\n") {
+	for _, line := range strings.Split(strings.TrimRight(stdout, "\r\n"), "\n") {
+		line = strings.TrimRight(line, "\r")
 		if line == "" {
 			continue
 		}
@@ -744,15 +746,15 @@ func (p *SSHProvider) remoteListDir(ctx context.Context, client *ssh.Client, rem
 		if len(parts) != 3 {
 			continue
 		}
-		size, err := strconv.ParseInt(parts[1], 10, 64)
+		size, err := strconv.ParseInt(parts[0], 10, 64)
 		if err != nil || size < 0 {
-			return nil, fmt.Errorf("invalid artifact size for %q: %q", parts[0], parts[1])
+			return nil, fmt.Errorf("invalid artifact size for %q: %q", parts[2], parts[0])
 		}
-		name := strings.TrimPrefix(parts[0], prefix)
+		name := strings.TrimPrefix(parts[2], prefix)
 		if name == "" || name == "." || name == ".." || strings.Contains(name, "/") {
-			return nil, fmt.Errorf("invalid artifact entry name: %q", parts[0])
+			return nil, fmt.Errorf("invalid artifact entry name: %q", parts[2])
 		}
-		out = append(out, remoteEntry{Name: name, Size: size, Type: strings.TrimSpace(parts[2])})
+		out = append(out, remoteEntry{Name: name, Size: size, Type: strings.TrimSpace(parts[1])})
 	}
 	slices.SortFunc(out, func(a, b remoteEntry) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil

@@ -149,6 +149,7 @@ func gnuFindArtifactExec(command string, stdout, stderr io.Writer) int {
 		}
 		useType := strings.Contains(after, "%y")
 		useMode := strings.Contains(after, "%m")
+		pathLast := strings.Index(after, "%p") > strings.Index(after, "%s")
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			fmt.Fprintf(stderr, "find: '%s': %v\n", dir, err)
@@ -161,26 +162,30 @@ func gnuFindArtifactExec(command string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stderr, "find: '%s': %v\n", full, err)
 				return 1
 			}
-			var third string
+			var kindOrMode string
 			switch {
 			case useType:
 				switch {
 				case linfo.Mode()&os.ModeSymlink != 0:
-					third = "l"
+					kindOrMode = "l"
 				case linfo.IsDir():
-					third = "d"
+					kindOrMode = "d"
 				case linfo.Mode().IsRegular():
-					third = "f"
+					kindOrMode = "f"
 				default:
-					third = "?"
+					kindOrMode = "?"
 				}
 			case useMode:
-				third = strconv.FormatUint(uint64(linfo.Mode().Perm()), 8)
+				kindOrMode = strconv.FormatUint(uint64(linfo.Mode().Perm()), 8)
 			default:
 				fmt.Fprintf(stderr, "unsupported find format: %s\n", after)
 				return 1
 			}
-			fmt.Fprintf(stdout, "%s\t%d\t%s\n", filepath.ToSlash(full), linfo.Size(), third)
+			if pathLast {
+				fmt.Fprintf(stdout, "%d\t%s\t%s\n", linfo.Size(), kindOrMode, filepath.ToSlash(full))
+			} else {
+				fmt.Fprintf(stdout, "%s\t%d\t%s\n", filepath.ToSlash(full), linfo.Size(), kindOrMode)
+			}
 		}
 		return 0
 
@@ -246,6 +251,22 @@ func TestSSHCollectArtifacts_RegularFilesAndNestedDirectories(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "sub", "chart.csv"), []byte("a,b\n1,2\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	want := []struct {
+		name string
+		body string
+	}{
+		{name: "report.json", body: `{"hello":1}`},
+		{name: "sub/chart.csv", body: "a,b\n1,2\n"},
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.WriteFile(filepath.Join(root, "sub", "report\tfinal.json"), []byte(`{"tab":true}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, struct {
+			name string
+			body string
+		}{name: "sub/report\tfinal.json", body: `{"tab":true}`})
+	}
 
 	client := newSSHCommandTestClient(t, gnuFindArtifactExec)
 	p := newTestSSHArtifactProvider(sshDefaultMaxArtifacts)
@@ -254,17 +275,10 @@ func TestSSHCollectArtifacts_RegularFilesAndNestedDirectories(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collectArtifacts() error = %v", err)
 	}
-	if len(artifacts) != 2 {
-		t.Fatalf("len(artifacts) = %d, want 2: %+v", len(artifacts), artifacts)
+	if len(artifacts) != len(want) {
+		t.Fatalf("len(artifacts) = %d, want %d: %+v", len(artifacts), len(want), artifacts)
 	}
 
-	want := []struct {
-		name string
-		body string
-	}{
-		{name: "report.json", body: `{"hello":1}`},
-		{name: "sub/chart.csv", body: "a,b\n1,2\n"},
-	}
 	for i, w := range want {
 		if got := artifacts[i]["name"]; got != w.name {
 			t.Errorf("artifacts[%d][name] = %v, want %q", i, got, w.name)
