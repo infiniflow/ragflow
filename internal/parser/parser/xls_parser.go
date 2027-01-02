@@ -18,6 +18,7 @@ package parser
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -141,7 +142,8 @@ func readBIFF8Records(ctx context.Context, reader excel.Reader, ranges []mergeRa
 }
 
 // SpreadsheetCellString renders one BIFF cell as text: times use RFC3339,
-// nil is empty, everything else is Sprint'd and trimmed by the caller.
+// float64 values are written as JSON numbers, nil is empty, everything else
+// is Sprint'd and trimmed by the caller.
 // Shared with the tag source reader (internal/ingestion/component/tag_source.go).
 func SpreadsheetCellString(value any) string {
 	switch value := value.(type) {
@@ -149,6 +151,13 @@ func SpreadsheetCellString(value any) string {
 		return ""
 	case time.Time:
 		return value.Format(time.RFC3339)
+	case float64:
+		// fmt writes 1234567.89 as 1.23456789e+06, JSON keeps the plain digits.
+		b, err := json.Marshal(value)
+		if err != nil { // NaN and infinities have no JSON form.
+			return fmt.Sprint(value)
+		}
+		return string(b)
 	default:
 		return fmt.Sprint(value)
 	}
