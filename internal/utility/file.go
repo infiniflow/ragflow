@@ -228,6 +228,7 @@ func FilenameType(filename string) FileType {
 
 	audioExtensions := []string{
 		"wav", "flac", "ape", "alac", "wv", "mp3", "m4a", "aac", "ogg", "vorbis", "opus",
+		"da", "wave", "aiff", "au", "midi", "wma",
 	}
 	for _, ext := range audioExtensions {
 		if strings.HasSuffix(normalized, "."+ext) {
