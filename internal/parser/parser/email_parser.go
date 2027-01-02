@@ -30,6 +30,7 @@ import (
 	"path/filepath"
 	"ragflow/internal/license"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -54,6 +55,8 @@ import (
 type EmailParser struct {
 	fields      []string
 	tableBudget *tableutil.SpanBudget
+	// warnings collects what one run had to skip, nested emails included.
+	warnings []string
 }
 
 var defaultEmailFields = []string{"from", "to", "cc", "bcc", "date", "subject", "body", "attachments", "metadata"}
@@ -92,7 +95,9 @@ func (p *EmailParser) ParseWithResult(ctx context.Context, filename string, data
 	// Each document owns its budget, including when the parser is reused.
 	run := *p
 	run.tableBudget = &tableutil.SpanBudget{Remaining: maxEmailSpanCells}
+	run.warnings = nil
 	result := run.parseEmail(ctx, filename, data, 0)
+	result.Warnings = append(result.Warnings, run.warnings...)
 	if n := run.tableBudget.Simplified; n > 0 {
 		result.Warnings = append(result.Warnings, fmt.Sprintf("email: omitted merged-cell layout in %d table(s) exceeding the expansion budget", n))
 	}
@@ -131,34 +136,22 @@ func (p *EmailParser) parseEmail(ctx context.Context, filename string, data []by
 		}
 		content = msg
 	} else {
-		var err error
-		content, err = parseEMLWithError(bytes.NewReader(data), p.fields)
+		var (
+			body mailBody
+			err  error
+		)
+		content, body, err = parseEMLWithError(bytes.NewReader(data), p.fields)
 		if err != nil {
 			return ParseResult{Err: fmt.Errorf("email: .eml: %w", err)}
 		}
-		// An HTML-only email must supply searchable body items too, while a
-		// plain/HTML alternative is indexed once.
-		text, _ := content["text"].(string)
-		htmlBody, _ := content["text_html"].(string)
-		if strings.TrimSpace(text) == "" && strings.TrimSpace(htmlBody) != "" {
-			// MIME decoding has already converted the body to UTF-8.
-			doc, err := html.Parse(strings.NewReader(htmlBody))
+		// HTML that has no plain version must supply searchable body items
+		// too, while a plain/HTML alternative is indexed once.
+		if slices.ContainsFunc(body.sections(), mailBody.isHTMLOnly) {
+			items, err := p.mailBodyItems(ctx, body)
 			if err != nil {
 				return ParseResult{Err: fmt.Errorf("email: HTML body: %w", err)}
 			}
-			var body []map[string]any
-			state := &htmlWalkState{ctx: ctx, skipImages: true, budget: media.NewBudget()}
-			state.parseTable = func(markup string) (*entity.TableData, error) {
-				return tableutil.ParseTableHTMLWithContext(ctx, markup, p.tableBudget, isBlockTag)
-			}
-			walkHTMLBlocksWithState(doc, &body, state)
-			if state.err != nil {
-				return ParseResult{Err: fmt.Errorf("email: HTML body: %w", state.err)}
-			}
-			if err := ctx.Err(); err != nil {
-				return ParseResult{Err: fmt.Errorf("email: HTML body: %w", err)}
-			}
-			content["text"], bodyItems = splitEmailBody(MapsToItems(body))
+			content["text"], bodyItems = splitEmailBody(items)
 		}
 	}
 
@@ -186,6 +179,88 @@ func (p *EmailParser) parseEmail(ctx context.Context, filename string, data []by
 		JSON: MapsToItems(items),
 	}
 }
+
+// mailBodyItems converts the sections of a body into items in message order,
+// reading each section from its plain text or, when it has none, its HTML.
+// Some senders put the plain and the HTML version of one text in a mixed
+// container, so HTML that repeats a plain section word for word is left out.
+func (p *EmailParser) mailBodyItems(ctx context.Context, body mailBody) ([]DocItem, error) {
+	sections := body.sections()
+	plainWords := make(map[string]bool, len(sections))
+	for _, section := range sections {
+		plainWords[joinWords(section.text)] = true
+	}
+	var items []DocItem
+	hasText := strings.TrimSpace(body.text) != ""
+	htmlAdded := false
+	for _, section := range sections {
+		if strings.TrimSpace(section.text) != "" {
+			items = append(items, NewTextJSONItem(section.text))
+			continue
+		}
+		converted, err := p.htmlBodyItems(ctx, section.html)
+		if err != nil {
+			if ctx.Err() != nil || !hasText {
+				return nil, err
+			}
+			// One unreadable part must not cost the message its plain text.
+			p.warnings = append(p.warnings, fmt.Sprintf("email: skipped an HTML body part that cannot be read: %v", err))
+			continue
+		}
+		if hasText && plainWords[itemWords(converted)] {
+			continue
+		}
+		items = append(items, converted...)
+		htmlAdded = true
+	}
+	if hasText && !htmlAdded {
+		// The HTML adds nothing, so the plain text stays as it was sent.
+		return []DocItem{NewTextJSONItem(body.text)}, nil
+	}
+	return items, nil
+}
+
+// htmlBodyItems converts one HTML body into items. MIME decoding has already
+// converted it to UTF-8.
+func (p *EmailParser) htmlBodyItems(ctx context.Context, body string) ([]DocItem, error) {
+	doc, err := html.Parse(strings.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	var blocks []map[string]any
+	state := &htmlWalkState{ctx: ctx, skipImages: true, budget: media.NewBudget()}
+	state.parseTable = func(markup string) (*entity.TableData, error) {
+		return tableutil.ParseTableHTMLWithContext(ctx, markup, p.tableBudget, isBlockTag)
+	}
+	walkHTMLBlocksWithState(doc, &blocks, state)
+	if state.err != nil {
+		return nil, state.err
+	}
+	return MapsToItems(blocks), ctx.Err()
+}
+
+// unnamedImageRe matches the reference a table cell keeps for an image without
+// alt text.
+var unnamedImageRe = regexp.MustCompile(`!\[\]\([^\s)]*\)`)
+
+// itemWords returns the words of all items, including those in tables.
+func itemWords(items []DocItem) string {
+	var sb strings.Builder
+	for _, item := range items {
+		switch item := item.(type) {
+		case TextItem:
+			sb.WriteString(item.Text + "\n")
+		case TableItem:
+			sb.WriteString(item.Table.Caption + "\n")
+			for _, cell := range slices.Concat(item.Table.Grid...) {
+				sb.WriteString(unnamedImageRe.ReplaceAllString(cell.Text, "") + "\n")
+			}
+		}
+	}
+	return joinWords(sb.String())
+}
+
+func joinWords(text string) string { return strings.Join(strings.Fields(text), " ") }
 
 // splitEmailBody keeps leading prose on the email item and returns tables
 // and following blocks in source order for the chunker.
@@ -326,13 +401,75 @@ func decodeRawHeaderSpans(v, charset string) string {
 
 // -- .eml parsing (RFC 5322 with multipart support) --
 
-func parseEMLWithError(r io.Reader, fields []string) (map[string]any, error) {
+// mailBody is the readable text of a message or of one of its MIME parts.
+type mailBody struct {
+	text, html string
+	// parts holds the bodies found in a multipart container, in message order.
+	// It is empty for a single part and for multipart/alternative, whose
+	// children are versions of the same text.
+	parts []mailBody
+}
+
+// sections returns the bodies that are each read on their own. When no part
+// has plain text, the HTML parts are read as one document.
+func (b mailBody) sections() []mailBody {
+	if len(b.parts) == 0 || strings.TrimSpace(b.text) == "" {
+		return []mailBody{b}
+	}
+	return b.parts
+}
+
+// isHTMLOnly reports whether the body can be read only from its HTML.
+func (b mailBody) isHTMLOnly() bool {
+	return strings.TrimSpace(b.text) == "" && strings.TrimSpace(b.html) != ""
+}
+
+// mailBodyChildren collects the bodies found in one multipart container.
+type mailBodyChildren struct {
+	text, html []string
+	parts      []mailBody
+}
+
+func (c *mailBodyChildren) addPart(mediaType, decoded string) {
+	switch mediaType {
+	case "text/plain":
+		c.text = append(c.text, decoded)
+		c.parts = append(c.parts, mailBody{text: decoded})
+	case "text/html":
+		c.html = append(c.html, decoded)
+		c.parts = append(c.parts, mailBody{html: decoded})
+	}
+}
+
+func (c *mailBodyChildren) addContainer(nested mailBody) {
+	if nested.text != "" {
+		c.text = append(c.text, nested.text)
+	}
+	if nested.html != "" {
+		c.html = append(c.html, nested.html)
+	}
+	c.parts = append(c.parts, nested.sections()...)
+}
+
+// body joins the children into the body of a container of type mediaType.
+func (c *mailBodyChildren) body(mediaType string) mailBody {
+	body := mailBody{text: strings.Join(c.text, "\n"), html: strings.Join(c.html, "\n")}
+	if mediaType != "multipart/alternative" {
+		body.parts = c.parts
+	}
+	return body
+}
+
+// parseEMLWithError returns the message content by field name, and its body
+// when "body" is among the fields.
+func parseEMLWithError(r io.Reader, fields []string) (map[string]any, mailBody, error) {
 	target := targetFieldsSet(fields)
 	content := map[string]any{}
+	var selectedBody mailBody
 
 	msg, err := mail.ReadMessage(r)
 	if err != nil {
-		return nil, err
+		return nil, mailBody{}, err
 	}
 
 	// Headers. net/mail does not decode RFC 2047 encoded-words, so decode
@@ -393,19 +530,20 @@ func parseEMLWithError(r io.Reader, fields []string) (map[string]any, error) {
 	if target["body"] || needAttachments {
 		contentType := msg.Header.Get("Content-Type")
 		cte := msg.Header.Get("Content-Transfer-Encoding")
-		bodyText, bodyHTML, attachments := readMailBody(body, contentType, cte, needAttachments)
+		mainBody, attachments := readMailBody(body, contentType, cte, needAttachments)
 		// Always emit both "text" and "text_html" when "body" is requested
 		// (using an empty string for a missing part) rather than omitting keys.
 		if target["body"] {
-			content["text"] = bodyText
-			content["text_html"] = bodyHTML
+			content["text"] = mainBody.text
+			content["text_html"] = mainBody.html
+			selectedBody = mainBody
 		}
 		if needAttachments {
 			content["attachments"] = attachments
 		}
 	}
 
-	return content, nil
+	return content, selectedBody, nil
 }
 
 // declaredMessageCharset returns the charset a message declares for its text:
@@ -439,9 +577,9 @@ func declaredMessageCharset(contentType string, body io.Reader) string {
 
 // readMailBody reads the body of an email message, handling
 // multipart/alternative, multipart/mixed, and single-part content
-// types. Returns (textBody, htmlBody, attachments).
+// types. Returns the body and the attachments.
 // When collectAttachments is false, skip explicitly attached parts and their children.
-func readMailBody(body io.Reader, contentType, cte string, collectAttachments bool) (string, string, []map[string]any) {
+func readMailBody(body io.Reader, contentType, cte string, collectAttachments bool) (mailBody, []map[string]any) {
 	var attachments []map[string]any
 
 	mediaType, params, err := mime.ParseMediaType(contentType)
@@ -454,19 +592,19 @@ func readMailBody(body io.Reader, contentType, cte string, collectAttachments bo
 		raw = decodeCTE(raw, cte)
 		decoded := decodeMailPayload(raw, params["charset"])
 		if mediaType == "text/html" {
-			return "", decoded, attachments
+			return mailBody{html: decoded}, attachments
 		}
-		return decoded, "", attachments
+		return mailBody{text: decoded}, attachments
 	}
 
 	boundary := params["boundary"]
 	if boundary == "" {
 		raw, _ := io.ReadAll(body)
-		return decodeMailPayload(decodeCTE(raw, cte), ""), "", attachments
+		return mailBody{text: decodeMailPayload(decodeCTE(raw, cte), "")}, attachments
 	}
 
 	mr := multipart.NewReader(body, boundary)
-	var textParts, htmlParts []string
+	var children mailBodyChildren
 	for {
 		part, err := mr.NextPart()
 		if err == io.EOF {
@@ -485,13 +623,8 @@ func readMailBody(body io.Reader, contentType, cte string, collectAttachments bo
 		if strings.HasPrefix(partMedia, "multipart/") {
 			// RFC 2045 6.4 forbids base64 and quoted-printable on a multipart
 			// entity, so a nested container is never CTE-decoded.
-			t, h, nestedAttachments := readMailBody(part, partCT, "", collectAttachments)
-			if t != "" {
-				textParts = append(textParts, t)
-			}
-			if h != "" {
-				htmlParts = append(htmlParts, h)
-			}
+			nested, nestedAttachments := readMailBody(part, partCT, "", collectAttachments)
+			children.addContainer(nested)
 			attachments = append(attachments, nestedAttachments...)
 			continue
 		}
@@ -520,16 +653,9 @@ func readMailBody(body io.Reader, contentType, cte string, collectAttachments bo
 		}
 		raw, _ := io.ReadAll(part)
 		raw = decodeCTE(raw, part.Header.Get("Content-Transfer-Encoding"))
-		decoded := decodeMailPayload(raw, partParams["charset"])
-
-		switch partMedia {
-		case "text/plain":
-			textParts = append(textParts, decoded)
-		case "text/html":
-			htmlParts = append(htmlParts, decoded)
-		}
+		children.addPart(partMedia, decodeMailPayload(raw, partParams["charset"]))
 	}
-	return strings.Join(textParts, "\n"), strings.Join(htmlParts, "\n"), attachments
+	return children.body(mediaType), attachments
 }
 
 var nonBase64Re = regexp.MustCompile(`[^A-Za-z0-9+/=]+`)
