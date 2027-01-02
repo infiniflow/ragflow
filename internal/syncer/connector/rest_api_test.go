@@ -305,6 +305,7 @@ func TestRestAPIParseDatetime(t *testing.T) {
 		{input: "2026-08-14T18:00:00+08:00", want: "2026-08-14T10:00:00Z"},
 		{input: "2026-08-14", want: "2026-08-14T00:00:00Z"},
 		{input: time.Date(2026, 8, 14, 10, 0, 0, 0, time.UTC).Unix(), want: "2026-08-14T10:00:00Z"},
+		{input: json.Number("1786701600000"), want: "2026-08-14T10:00:00Z"},
 	}
 	for _, tt := range tests {
 		got := parseRestAPIDatetime(tt.input)
@@ -777,6 +778,52 @@ func TestRestAPISyncSessionWindowFilter(t *testing.T) {
 	}
 	if _, err := session.NextBatch(context.Background()); !errors.Is(err, io.EOF) {
 		t.Fatalf("err=%v want EOF", err)
+	}
+}
+
+func TestRestAPISyncSessionWindowFilterMillisecondEpoch(t *testing.T) {
+	withRestAPITestHooks(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"items": [
+			{"id": "old", "title": "Old", "updated": 1786701600000},
+			{"id": "millis", "title": "Millis", "updated": 1786708800123},
+			{"id": "seconds", "title": "Seconds", "updated": 1786708800}
+		]}`))
+	}))
+	defer server.Close()
+
+	c := mustRestAPIConnector(t, map[string]any{
+		"url":                  server.URL,
+		"content_fields":       "title",
+		"id_field":             "id",
+		"poll_timestamp_field": "updated",
+	})
+	start := time.Date(2026, 8, 14, 11, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 8, 14, 13, 0, 0, 0, time.UTC)
+	session, err := c.OpenSync(t.Context(), SyncRequest{WindowStart: &start, WindowEnd: end})
+	if err != nil {
+		t.Fatalf("OpenSync: %v", err)
+	}
+	defer session.Close()
+	batch, err := session.NextBatch(context.Background())
+	if err != nil {
+		t.Fatalf("NextBatch: %v", err)
+	}
+	want := []struct {
+		id      string
+		updated time.Time
+	}{
+		{"millis", time.Date(2026, 8, 14, 12, 0, 0, 123_000_000, time.UTC)},
+		{"seconds", time.Date(2026, 8, 14, 12, 0, 0, 0, time.UTC)},
+	}
+	if len(batch.Documents) != len(want) {
+		t.Fatalf("documents=%d want %d", len(batch.Documents), len(want))
+	}
+	for i, doc := range batch.Documents {
+		if doc.SourceID != restAPIHash128("rest_api:"+want[i].id) || !doc.UpdatedAt.Equal(want[i].updated) {
+			t.Errorf("document %d updated %s, want %s updated %s", i, doc.UpdatedAt, want[i].id, want[i].updated)
+		}
 	}
 }
 

@@ -1511,6 +1511,10 @@ func parseRestAPIDatetime(value any) *time.Time {
 }
 
 func restAPITimestampFromFloat(f float64) *time.Time {
+	if f > 1e11 {
+		t := time.UnixMilli(int64(f)).UTC()
+		return &t
+	}
 	sec := int64(f)
 	nsec := int64((f - float64(sec)) * 1e9)
 	t := time.Unix(sec, nsec).UTC()
