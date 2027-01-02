@@ -238,20 +238,21 @@ func ParseArgs(args []string) (*CommandLineConfig, error) {
 		switch arg {
 		case "-o", "--output":
 			// Parse output format
-			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-				format := args[i+1]
-				switch format {
-				case "plain":
-					commandLineConfig.OutputFormat = OutputFormatPlain
-				case "json":
-					commandLineConfig.OutputFormat = OutputFormatJSON
-				case "csv":
-					commandLineConfig.OutputFormat = OutputFormatCSV
-				default:
-					commandLineConfig.OutputFormat = OutputFormatTable
-				}
-				i++
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				return nil, fmt.Errorf("-o requires an output format")
 			}
+			format := args[i+1]
+			switch format {
+			case "plain":
+				commandLineConfig.OutputFormat = OutputFormatPlain
+			case "json":
+				commandLineConfig.OutputFormat = OutputFormatJSON
+			case "csv":
+				commandLineConfig.OutputFormat = OutputFormatCSV
+			default:
+				commandLineConfig.OutputFormat = OutputFormatTable
+			}
+			i++
 		case "-v", "--verbose":
 			commandLineConfig.Verbose = true
 		case "--api":
@@ -328,9 +329,10 @@ func ParseArgs(args []string) (*CommandLineConfig, error) {
 			// mistaken for command args or unknown flags downstream.
 			switch arg {
 			case "-o", "--output":
-				if i+1 < len(args) {
-					i++
+				if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+					return nil, fmt.Errorf("-o requires an output format")
 				}
+				i++
 				continue
 			case "-v", "--verbose", "--help", "-help", "--version", "-V":
 				continue
