@@ -19,6 +19,7 @@ package tool
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -32,7 +33,7 @@ import (
 	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/flow/agent/react"
 	"github.com/cloudwego/eino/schema"
-	_ "github.com/glebarez/go-sqlite"
+	sqlite "github.com/glebarez/go-sqlite"
 
 	"ragflow/internal/agent/runtime"
 )
@@ -905,6 +906,81 @@ func TestExeSQL_ConnectionAvailableAfterAbort(t *testing.T) {
 				t.Fatalf("subsequent query: %v, %v", res, err)
 			}
 		})
+	}
+}
+
+// Wrap just the first SQLite cursor so cancellation occurs between rows,
+// without a timer racing the query or a process-wide driver registration.
+type exesqlCancelConnector struct {
+	cancel  context.CancelFunc
+	queries []string
+}
+
+func (c *exesqlCancelConnector) Driver() driver.Driver { return &sqlite.Driver{} }
+
+func (c *exesqlCancelConnector) Connect(context.Context) (driver.Conn, error) {
+	conn, err := c.Driver().Open(":memory:")
+	if err != nil {
+		return nil, err
+	}
+	return exesqlCancelConn{Conn: conn, owner: c}, nil
+}
+
+type exesqlCancelConn struct {
+	driver.Conn
+	owner *exesqlCancelConnector
+}
+
+func (c exesqlCancelConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	c.owner.queries = append(c.owner.queries, query)
+	rows, err := c.Conn.(driver.QueryerContext).QueryContext(ctx, query, args)
+	if err != nil || len(c.owner.queries) != 1 {
+		return rows, err
+	}
+	return &exesqlCancelRows{Rows: rows, cancel: c.owner.cancel}, nil
+}
+
+type exesqlCancelRows struct {
+	driver.Rows
+	cancel context.CancelFunc
+	read   bool
+}
+
+func (r *exesqlCancelRows) Next(dest []driver.Value) error {
+	if r.read {
+		r.cancel()
+		return context.Canceled
+	}
+	err := r.Rows.Next(dest)
+	r.read = err == nil
+	return err
+}
+
+func TestExeSQL_CancelBetweenRows(t *testing.T) {
+	t.Parallel()
+	deadline, stop := context.WithTimeout(t.Context(), 3*time.Second)
+	defer stop()
+	ctx, cancel := context.WithCancel(deadline)
+	defer cancel()
+	connector := &exesqlCancelConnector{cancel: cancel}
+	db := sql.OpenDB(connector)
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+
+	const first = "SELECT 1 AS n UNION ALL SELECT 2"
+	res, err := exesqlExecute(ctx, db, first+"; SELECT 3", "mysql", 10, 1024)
+	if !errors.Is(err, context.Canceled) || res != nil {
+		t.Fatalf("want cancellation with no partial rows, got %v, %v", res, err)
+	}
+	if !reflect.DeepEqual(connector.queries, []string{first}) {
+		t.Fatalf("queries after cancellation: %v", connector.queries)
+	}
+	if n := db.Stats().InUse; n != 0 {
+		t.Fatalf("%d connections still in use", n)
+	}
+	res, err = exesqlExecute(deadline, db, "SELECT 42 AS n", "mysql", 1, 64)
+	if err != nil || len(res.Rows) != 1 || string(res.Rows[0]) != `{"n":42}` {
+		t.Fatalf("subsequent query: %v, %v", res, err)
 	}
 }
 
