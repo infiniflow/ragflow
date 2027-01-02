@@ -129,3 +129,32 @@ def test_wait_for_parse_done_paginates_when_document_ids_omitted(monkeypatch):
     wait_for_parse_done(client, "ds-1", None, timeout=1.0, interval=0.0)
 
     assert [call.kwargs["params"]["page"] for call in client.request_json.call_args_list] == [1, 2, 1, 2]
+
+
+def test_wait_for_parse_done_fails_fast_after_running_doc_when_document_ids_omitted(monkeypatch):
+    sleep = Mock()
+    monkeypatch.setattr("time.sleep", sleep)
+    client = _mock_client(
+        [
+            {
+                "code": 0,
+                "data": {
+                    "docs": [{"id": "doc-1", "ingestion_status": "RUNNING"}],
+                    "total": 101,
+                },
+            },
+            {
+                "code": 0,
+                "data": {
+                    "docs": [{"id": "doc-101", "ingestion_status": "FAILED"}],
+                    "total": 101,
+                },
+            },
+        ]
+    )
+
+    with pytest.raises(DatasetError, match="Document doc-101 parsing ended with status FAILED"):
+        wait_for_parse_done(client, "ds-1", None, timeout=10.0, interval=1.0)
+
+    sleep.assert_not_called()
+    assert [call.kwargs["params"]["page"] for call in client.request_json.call_args_list] == [1, 2]

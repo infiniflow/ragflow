@@ -190,7 +190,6 @@ def wait_for_parse_done(
                 if state != "RUNNING":
                     raise DatasetError(f"Document {doc.get('id')} parsing ended with status {state}")
                 all_done = False
-                break
             if all_done:
                 return
         if time.monotonic() - start > timeout:
