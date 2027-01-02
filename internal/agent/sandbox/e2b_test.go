@@ -17,6 +17,7 @@
 package sandbox
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +26,7 @@ import (
 	"time"
 
 	e2bsdk "github.com/eric642/e2b-go-sdk"
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 func TestE2BProvider_ProviderTypeAndLanguages(t *testing.T) {
@@ -147,6 +149,63 @@ func TestE2BProvider_SavedConfigDrivesSDKCreateRequest(t *testing.T) {
 	}
 	if cfg.RequestTimeout != 7*time.Second {
 		t.Fatalf("request timeout = %v", cfg.RequestTimeout)
+	}
+}
+
+// A command that exits with a non-zero code is a result, not a provider error:
+// the traceback in stderr has to reach the caller. The server answers
+// process.Process/Start as envd does, with protobuf messages over the Connect
+// protocol.
+func TestE2BProvider_ExecuteCode_NonZeroExitKeepsOutput(t *testing.T) {
+	message := func(field protowire.Number, body []byte) []byte {
+		return protowire.AppendBytes(protowire.AppendTag(nil, field, protowire.BytesType), body)
+	}
+	number := func(field protowire.Number, value uint64) []byte {
+		return protowire.AppendVarint(protowire.AppendTag(nil, field, protowire.VarintType), value)
+	}
+	frame := func(flags byte, body []byte) []byte {
+		head := make([]byte, 5)
+		head[0] = flags
+		binary.BigEndian.PutUint32(head[1:], uint32(len(body)))
+		return append(head, body...)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/process.Process/Start" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"sandboxID":"sbx-1","templateID":"base","envdVersion":"0.4.0","clientID":"client"}`))
+			return
+		}
+		w.Header().Set("Content-Type", r.Header.Get("Content-Type"))
+		// StartResponse.event = 1; ProcessEvent: start = 1, data = 2, end = 3.
+		_, _ = w.Write(frame(0, message(1, message(1, number(1, 42)))))
+		_, _ = w.Write(frame(0, message(1, message(2, message(1, []byte("before\n"))))))
+		_, _ = w.Write(frame(0, message(1, message(2, message(2, []byte("ValueError: boom\n"))))))
+		end := append(number(1, protowire.EncodeZigZag(1)), number(2, 1)...)
+		_, _ = w.Write(frame(0, message(1, message(3, end))))
+		_, _ = w.Write(frame(2, []byte("{}")))
+	}))
+	defer server.Close()
+	t.Setenv("E2B_API_URL", server.URL)
+	t.Setenv("E2B_SANDBOX_URL", server.URL)
+
+	p := newE2BProviderFromConfig(map[string]any{"api_key": "test-key"})
+	if err := p.Initialize(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	inst := &SandboxInstance{InstanceID: "sbx-1", Provider: ProviderE2B}
+	got, err := p.ExecuteCode(t.Context(), inst, "def main(): raise ValueError('boom')", "python", 10, nil)
+	if err != nil {
+		t.Fatalf("ExecuteCode: %v", err)
+	}
+	if got.ExitCode != 1 {
+		t.Errorf("ExitCode = %d, want 1", got.ExitCode)
+	}
+	if !strings.Contains(got.Stdout, "before") {
+		t.Errorf("Stdout = %q, want it to contain %q", got.Stdout, "before")
+	}
+	if !strings.Contains(got.Stderr, "ValueError: boom") {
+		t.Errorf("Stderr = %q, want it to contain the traceback", got.Stderr)
 	}
 }
 
