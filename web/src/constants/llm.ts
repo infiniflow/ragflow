@@ -156,6 +156,7 @@ export enum LLMFactory {
   Airub = 'airub',
   Flatkey = 'Flatkey',
   BeatAPI = 'BeatAPI',
+  HIPS = 'HIPS',
 }
 
 // Please lowercase the file name
@@ -291,6 +292,7 @@ export const IconMap = {
   [LLMFactory.Airub]: 'airub',
   [LLMFactory.Flatkey]: 'flatkey',
   [LLMFactory.BeatAPI]: 'beatapi',
+  [LLMFactory.HIPS]: 'hips',
 };
 
 /**
@@ -468,4 +470,5 @@ export const APIMapUrl = {
   [LLMFactory.RAGcon]: 'https://connect.ragcon.com',
   [LLMFactory.FunASR]: 'https://github.com/modelscope/FunASR',
   [LLMFactory.Shengsuanyun]: 'https://www.shengsuanyun.com/zh/?from=ragflow',
+  [LLMFactory.HIPS]: 'https://console.hips.com/keys',
 };

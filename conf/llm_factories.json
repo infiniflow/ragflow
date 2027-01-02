@@ -113,6 +113,14 @@
             "url": "https://api.gutsverse.com/v1"
         },
         {
+            "name": "HIPS",
+            "logo": "",
+            "tags": "LLM,TEXT EMBEDDING,IMAGE2TEXT,TTS,SPEECH2TEXT",
+            "status": "1",
+            "llm": [],
+            "url": "https://ai.hips.com/v1"
+        },
+        {
             "name": "Radeon Cloud",
             "logo": "",
             "tags": "LLM,IMAGE2TEXT",

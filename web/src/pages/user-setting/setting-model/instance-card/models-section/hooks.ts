@@ -84,6 +84,7 @@ export const API_KEY_GATED_LIST_PROVIDERS: string[] = [
   LLMFactory.Airub,
   LLMFactory.Flatkey,
   LLMFactory.BeatAPI,
+  LLMFactory.HIPS,
 ];
 
 /**
