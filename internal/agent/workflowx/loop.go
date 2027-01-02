@@ -75,7 +75,9 @@ const (
 	// finishes. If an iteration interrupts, the Stream call returns the
 	// interrupt error and no reader. A resumed run replays the chunks of
 	// all previously completed iterations, followed by the resumed
-	// iteration and any later ones.
+	// iteration and any later ones. Both the checkpointed iteration input
+	// and replayed chunks are persisted as JSON, so chunk and input values
+	// must survive a JSON round trip across interrupt/resume.
 	LoopStreamEveryIteration LoopStreamMode = "every_iteration"
 )
 
